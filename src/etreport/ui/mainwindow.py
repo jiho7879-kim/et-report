@@ -21,7 +21,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from etreport import APP_NAME, AUTHOR, __version__
+from etreport import APP_NAME, AUTHOR
 from etreport.config.catalog import Catalog
 from etreport.config.settings import Settings
 from etreport.model.state import AppState, StateBus
@@ -100,7 +100,8 @@ class MainWindow(QMainWindow):
         super().__init__()
         self.settings, self.catalog, self.state = settings, catalog, state
         self.bus = StateBus()
-        self.setWindowTitle(f"{APP_NAME}  v{__version__}")
+        from etreport import version
+        self.setWindowTitle(f"{APP_NAME}  {version.label()}")
         self.resize(1500, 940)
 
         root = QWidget()
@@ -268,6 +269,7 @@ class MainWindow(QMainWindow):
         h.addAction("파일 4종 관계도").triggered.connect(self._show_help)
         h.addAction("단축키").triggered.connect(self._show_shortcuts)
         h.addAction("버전 · 빌드 정보").triggered.connect(self._show_build_info)
+        h.addAction("업데이트 확인…").triggered.connect(self._check_update)
 
         self.menuBar().setVisible(False)
         for menu in (m, t, h):
@@ -354,6 +356,11 @@ class MainWindow(QMainWindow):
     def _show_help(self) -> None:
         QMessageBox.information(self, "파일 4종 관계도", HELP_TEXT)
 
+    def _check_update(self) -> None:
+        """[도움말] → [업데이트 확인…] — 확인 과정 기록(요청·후보·판정)을 보여 준다."""
+        from etreport.update.dialog import open_update_log
+        self._update_log = open_update_log(self, self.settings)
+
     def _show_build_info(self) -> str:
         """버전 + **이 실행 파일이 언제·어느 소스로 만들어졌는지** + 로그 위치.
 
@@ -371,6 +378,11 @@ class MainWindow(QMainWindow):
                 f"소스 커밋   {b.commit or '(알 수 없음)'}\n"
                 f"실행 형태   {b.label().rsplit(' · ', 1)[-1]}\n\n"
                 f"로그 파일   {log_file()}")
+        from etreport import version
+        from etreport.update import checker
+        text += f"\n업데이트    {checker.source()}"
+        if version.is_pretend():
+            text += f"\n시험 버전   {version.label()}"
         QMessageBox.information(self, f"{APP_NAME} — 버전", text)
         return text
 

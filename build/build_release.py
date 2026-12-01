@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -104,15 +105,45 @@ def make_zip() -> None:
     print(f"zip: {ZIP_OUT}  ({ZIP_OUT.stat().st_size/1e6:.1f} MB)")
 
 
+def release_notes(version: str) -> str:
+    """CHANGELOG.md에서 `## vX.Y.Z` 절 하나만 — 업데이트 창에 그대로 보인다.
+
+    예전에는 CHANGELOG 전체(수백 줄)를 노트로 올렸다. 절이 없으면 한 줄로 대신한다.
+    """
+    text = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+    out, on = [], False
+    for line in text.splitlines():
+        if line.startswith("## "):
+            if on:
+                break
+            on = line[3:].strip().lstrip("vV").split()[0] == version
+            continue
+        if on:
+            out.append(line)
+    return "\n".join(out).strip() or f"{APP} v{version}"
+
+
 def publish(asset: Path) -> None:
-    """gh CLI 사용 (사내 GHE: gh auth login --hostname github.company.com)."""
+    """gh CLI로 **업데이트 확인이 보는 바로 그 저장소**에 릴리스를 만든다.
+
+    저장소·호스트는 `update/checker.py`의 값을 그대로 쓴다. 예전에는 여기만
+    `pde-tools/et-report`로 고정돼 있어서, 올린 릴리스를 앱이 영영 보지 못했다.
+    """
+    from urllib.parse import urlparse
+
+    from etreport.update import checker
     tag = f"v{__version__}"
+    host = urlparse(checker.API_BASE).hostname or "github.com"
+    notes = WORK / "release_notes.md"
+    notes.parent.mkdir(parents=True, exist_ok=True)
+    notes.write_text(release_notes(__version__), encoding="utf-8")
+    env = {**os.environ, "GH_HOST": host}
     subprocess.check_call([
         "gh", "release", "create", tag, str(asset),
         "--title", f"{APP} {tag}",
-        "--notes-file", str(ROOT / "CHANGELOG.md"),
-        "--repo", "pde-tools/et-report",
-    ])
+        "--notes-file", str(notes),
+        "--repo", f"{host}/{checker.OWNER}/{checker.REPO}",
+    ], env=env)
 
 
 if __name__ == "__main__":
