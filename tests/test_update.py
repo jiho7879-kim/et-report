@@ -239,3 +239,56 @@ def test_release_notes_take_only_this_versions_section():
     notes = build_release.release_notes("1.6.0")
     assert "Excel 캐시 계층" in notes and "## " not in notes
     assert build_release.release_notes("0.0.0") == "ETReport v0.0.0"
+
+
+# ── 확인 기록(같은 버전이라 아무 일도 없을 때 이유가 보이는가) ─────────
+def test_trace_says_why_nothing_happens_at_the_same_version(fake_gh):
+    """GitHub 최신 1.6.2를 1.6.2 소스로 실행 — '같은 버전'이 판정 줄에 적힌다."""
+    routes, _ = fake_gh
+    routes["/releases"] = _Resp([
+        _rel("v1.6.2", "ETReport-1.6.2-win64.exe"),
+        _rel("v1.6.3", "notes.txt"),                       # 자산 없음
+        _rel("v9.0.0", "ETReport-9.0.0-win64.exe", draft=True),
+    ])
+    res = checker.check("1.6.2")
+    text = "\n".join(res.trace)
+    assert "HTTP 200" in text and "릴리스 3개" in text
+    assert "v1.6.3: .exe/.zip 자산이 없어 뺌" in text
+    assert "초안(draft)" in text
+    assert "같은 버전이라 아무것도 하지 않음" in res.trace[-1]
+    assert "새 버전 안내" in checker.check("1.6.0").trace[-1]
+
+
+def test_trace_records_failures(fake_gh):
+    routes, _ = fake_gh
+    routes["/releases"] = _Resp(status=403)
+    res = checker.check("1.6.0")
+    assert res.trace[-1].startswith("실패: HTTP 403")
+
+
+def test_update_log_dialog_shows_trace_and_recheck_with_another_version(
+        qapp, tmp_path, appdata):
+    from etreport.config.settings import Settings
+    from etreport.update import dialog
+
+    d = _release_dir(tmp_path, f"ETReport-{__version__}-win64.exe")
+    checker.set_source(str(d))
+    s = Settings()
+    s.skipped_version = "9.9.9"
+    dlg = dialog.UpdateLogDialog(s)
+    dlg._th.wait(5000)
+    qapp.processEvents()
+    body = dlg.text.toPlainText()
+    assert "같은 버전이라 아무것도 하지 않음" in body
+    assert "건너뛰기로 고른 버전: v9.9.9" in body and "소스 실행" in body
+    assert not dlg.btn_get.isEnabled()
+    assert dlg.btn_unskip.isVisibleTo(dlg)
+
+    dlg.ver.setText("1.0.0")                     # 이 창 안에서만 낮은 버전으로
+    dlg.run_check()
+    dlg._th.wait(5000)
+    qapp.processEvents()
+    assert "새 버전 안내" in dlg.text.toPlainText()
+    assert dlg.btn_get.isEnabled()
+    assert version.current() == __version__      # 앱 전체 버전은 그대로
+    dlg.close()

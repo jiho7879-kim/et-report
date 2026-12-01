@@ -357,9 +357,9 @@ class MainWindow(QMainWindow):
         QMessageBox.information(self, "파일 4종 관계도", HELP_TEXT)
 
     def _check_update(self) -> None:
-        """[도움말] → [업데이트 확인] — 결과(최신·새 버전·실패 이유)를 반드시 말한다."""
-        from etreport.update.dialog import check_async
-        check_async(self, self.settings, manual=True)
+        """[도움말] → [업데이트 확인…] — 확인 과정 기록(요청·후보·판정)을 보여 준다."""
+        from etreport.update.dialog import open_update_log
+        self._update_log = open_update_log(self, self.settings)
 
     def _show_build_info(self) -> str:
         """버전 + **이 실행 파일이 언제·어느 소스로 만들어졌는지** + 로그 위치.

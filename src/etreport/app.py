@@ -339,7 +339,8 @@ def _note_version_change(win, settings, log) -> None:
             msg = "업데이트 교체에 실패했습니다 — 로그: " + str(blog)
             log.warning("%s\n%s", msg, text[-2000:])
         if text:
-            blog.unlink()
+            # 지우지 않고 한 칸 물려 둔다 — [업데이트 확인] 창이 지난 교체 기록을 보여 준다.
+            blog.replace(blog.with_name("apply_update.prev.log"))
     except OSError as e:
         log.debug("업데이트 로그를 읽지 못함: %s", e)
     if msg:

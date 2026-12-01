@@ -91,6 +91,14 @@ class CheckResult:
     error: str = ""
     where: str = ""                  # 어디를 봤나(사람이 읽는 한 줄)
     seen: list[str] = field(default_factory=list)   # 찾은 후보(버전 · 이름)
+    #: 확인 과정 한 줄씩 — 요청 주소·HTTP 상태·후보마다 고르거나 뺀 이유·판정.
+    #: [업데이트 확인] 창이 그대로 보여 준다. 같은 버전이라 "아무 일도 없을 때"
+    #: 그게 같은 버전 때문인지·못 찾아서인지·실패인지를 가르는 근거다.
+    trace: list[str] = field(default_factory=list)
+
+    def note(self, msg: str) -> None:
+        self.trace.append(msg)
+        log.debug("업데이트 확인 · %s", msg)
 
     def summary(self) -> str:
         if self.error:
@@ -147,6 +155,7 @@ def pick_asset(assets: list[dict]) -> dict | None:
 def _newer(found: list[tuple[Version, UpdateInfo]], res: CheckResult) -> CheckResult:
     """후보 중 가장 높은 버전 → 현재보다 높으면 res.info."""
     if not found:
+        res.note("판정: 비교할 후보가 없다 → 아무것도 하지 않음")
         return res
     found.sort(key=lambda t: t[0])
     res.seen = [f"v{v} · {i.asset_name}" for v, i in reversed(found)]
@@ -159,6 +168,11 @@ def _newer(found: list[tuple[Version, UpdateInfo]], res: CheckResult) -> CheckRe
         return res
     if top_v > cur:
         res.info = top
+        res.note(f"판정: 올라온 최신 v{top_v} > 현재 v{cur} → 새 버전 안내")
+    elif top_v == cur:
+        res.note(f"판정: 올라온 최신 v{top_v} = 현재 v{cur} → 같은 버전이라 아무것도 하지 않음")
+    else:
+        res.note(f"판정: 올라온 최신 v{top_v} < 현재 v{cur} → 현재가 더 새로워 아무것도 하지 않음")
     return res
 
 
@@ -167,22 +181,32 @@ def _get(url: str, **kw):
     return requests.get(url, headers=_headers(), timeout=TIMEOUT, verify=CA_BUNDLE, **kw)
 
 
-def _from_releases(api: str) -> list[tuple[Version, UpdateInfo]]:
-    r = _get(f"{api}/repos/{OWNER}/{REPO}/releases", params={"per_page": 50})
+def _from_releases(api: str, res: CheckResult) -> list[tuple[Version, UpdateInfo]]:
+    url = f"{api}/repos/{OWNER}/{REPO}/releases"
+    res.note(f"GET {url}  (토큰 {'있음' if TOKEN else '없음'})")
+    r = _get(url, params={"per_page": 50})
+    res.note(f"  → HTTP {r.status_code}")
     r.raise_for_status()
+    rels = r.json() or []
+    res.note(f"  릴리스 {len(rels)}개")
     out = []
-    for rel in r.json() or []:
-        if rel.get("draft"):
-            continue
+    for rel in rels:
         tag = str(rel.get("tag_name") or "")
+        if rel.get("draft"):
+            res.note(f"  · {tag}: 초안(draft)이라 뺌")
+            continue
+        names = [str(a.get("name")) for a in rel.get("assets") or []]
         asset = pick_asset(rel.get("assets") or [])
         if asset is None:
-            log.info("릴리스 %s에 .exe/.zip 자산이 없어 건너뜀", tag)
+            res.note(f"  · {tag}: .exe/.zip 자산이 없어 뺌 (자산: {names or '없음'})")
             continue
         v = parse_version(tag) or parse_version(asset.get("name", ""))
         if v is None:
-            log.warning("릴리스 태그에서 버전을 읽지 못해 건너뜀: %r", tag)
+            res.note(f"  · {tag}: 태그·자산 이름에서 버전을 읽지 못해 뺌")
             continue
+        res.note(f"  · {tag}: v{v} · {asset.get('name')} "
+                 f"({int(asset.get('size') or 0) / 1e6:.1f} MB)"
+                 + (" · prerelease" if rel.get("prerelease") else ""))
         out.append((v, UpdateInfo(
             version=str(v), tag=tag or f"v{v}",
             notes=rel.get("body") or "(릴리스 노트 없음)",
@@ -194,12 +218,13 @@ def _from_releases(api: str) -> list[tuple[Version, UpdateInfo]]:
     return out
 
 
-def _from_repo(api: str) -> list[tuple[Version, UpdateInfo]]:
+def _from_repo(api: str, res: CheckResult) -> list[tuple[Version, UpdateInfo]]:
     """저장소 폴더에 커밋된 exe/zip — 이름에 버전이 있는 것만."""
     out = []
     for sub in REPO_PATHS:
         url = f"{api}/repos/{OWNER}/{REPO}/contents/{quote(sub)}".rstrip("/")
         r = _get(url)
+        res.note(f"GET {url}  → HTTP {r.status_code}")
         if r.status_code == 404:
             continue
         r.raise_for_status()
@@ -212,8 +237,9 @@ def _from_repo(api: str) -> list[tuple[Version, UpdateInfo]]:
                 continue
             v = parse_version(name)
             if v is None:
-                log.info("저장소 파일 %s — 이름에 버전이 없어 비교할 수 없음", name)
+                res.note(f"  · {name}: 이름에 버전이 없어 비교할 수 없음")
                 continue
+            res.note(f"  · {name}: v{v}")
             out.append((v, UpdateInfo(
                 version=str(v), tag=name,
                 notes=f"저장소 `{it.get('path', name)}`에 올라온 파일",
@@ -233,14 +259,16 @@ def _from_repo(api: str) -> list[tuple[Version, UpdateInfo]]:
 
 
 # ── 소스 3: 로컬 폴더(시험) ───────────────────────────────────────
-def _from_folder(folder: Path) -> list[tuple[Version, UpdateInfo]]:
+def _from_folder(folder: Path, res: CheckResult) -> list[tuple[Version, UpdateInfo]]:
     out = []
     for p in sorted(folder.iterdir()):
         if not p.is_file() or p.suffix.lower() not in ASSET_SUFFIXES:
             continue
         v = parse_version(p.name)
         if v is None:
+            res.note(f"  · {p.name}: 이름에 버전이 없어 뺌")
             continue
+        res.note(f"  · {p.name}: v{v}")
         notes = p.with_suffix(".md")
         out.append((v, UpdateInfo(
             version=str(v), tag=p.name,
@@ -267,22 +295,29 @@ def source() -> str:
 
 def check(current: str | None = None) -> CheckResult:
     """새 버전 확인. **예외를 던지지 않는다** — 실패는 `error`에 담긴다."""
-    from etreport import version
+    from etreport import __version__, version
     res = CheckResult(current=current or version.current())
     src = source()
+    res.note(f"현재 버전 v{res.current}"
+             + (f"  (시험 — 실제 v{__version__})" if res.current != __version__ else ""))
+    how = ("--update-source" if _source_override else
+           SOURCE_ENV if os.environ.get(SOURCE_ENV) else "기본값")
+    res.note(f"확인할 곳 {src}  ({how})")
     try:
         if not src.lower().startswith(("http://", "https://")):
             folder = Path(src)
             res.where = f"로컬 폴더 {folder}"
             if not folder.is_dir():
                 res.error = f"업데이트 소스 폴더가 없습니다: {folder}"
+                res.note(f"실패: {res.error}")
                 return res
-            return _newer(_from_folder(folder), res)
+            return _newer(_from_folder(folder, res), res)
         api = src.rstrip("/")
         res.where = f"{api} · {OWNER}/{REPO}"
-        found = _from_releases(api)
+        found = _from_releases(api, res)
         if not found:
-            found = _from_repo(api)
+            res.note("쓸 수 있는 릴리스가 없어 저장소 폴더의 exe를 찾는다")
+            found = _from_repo(api, res)
             res.where += " (Releases 없음 → 저장소 파일)"
         return _newer(found, res)
     except requests.HTTPError as e:
@@ -295,6 +330,7 @@ def check(current: str | None = None) -> CheckResult:
         res.error = f"연결 실패: {e.__class__.__name__}: {e}"
     except (json.JSONDecodeError, ValueError, TypeError, KeyError, OSError) as e:
         res.error = f"응답을 해석하지 못했습니다: {e}"
+    res.note(f"실패: {res.error}")
     log.warning("업데이트 확인 실패(%s): %s", res.where, res.error)
     return res
 
