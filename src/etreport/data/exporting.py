@@ -1,10 +1,10 @@
 """적재가 끝난 wide 데이터를 CSV/SBDF로 내보낸다 — Qt가 없는 계층.
 
 pipeline.run(§13 예약 실행 포함)이 적재 직후 프리셋 옵션대로 부르고, SQL
-조회 창(sql_dialog)도 여기 copy_to를 공유한다. SBDF는 공식 spotfire 패키지
-(spotfire.sbdf)를 먼저, 사내 레거시(sbdf)를 다음으로 찾고, 둘 다 없으면
-경고만 남기고 건너뛴다 — 헤드리스 실행은 질문할 수 없으므로, 내보내기가
-실패해도 이미 끝난 적재 결과를 되돌리거나 파이프라인을 실패시키지 않는다.
+조회 창(sql_dialog)도 여기 copy_to·export_sbdf를 공유한다. SBDF는 외부
+라이브러리 없이 `sbdf_writer`가 행 묶음으로 흘려 쓴다. 헤드리스 실행은 질문할
+수 없으므로, 내보내기가 실패해도 이미 끝난 적재 결과를 되돌리거나 파이프라인을
+실패시키지 않는다.
 """
 from __future__ import annotations
 
@@ -19,93 +19,106 @@ log = logging.getLogger(__name__)
 
 #: SBDF 임시 parquet을 쓸 때의 DuckDB 상한 = 바닥값 + 열마다 고정해 두는 블록 몫
 #: (실측 ≈0.5MB, 여유 두 배). 표 크기와 무관하다 — 캐시가 표만큼 자라지 않게.
+#: 이 상한으로 모자라면(정렬·집계가 큰 사용자 SQL) 상한을 풀어 한 번 더 한다.
 COPY_BYTES_PER_COL = 1 << 20
 COPY_BASE_BYTES = 512 << 20
+#: DuckDB는 parquet row group을 벡터(2,048행) 단위로 끊는다
+MIN_GROUP_ROWS = 2048
 
 
-def export_sbdf(db_path: str, sql: str, out: str, sbdf,
+def export_sbdf(db_path: str, sql: str, out: str,
                 report: Callable[[str], None] | None = None) -> int:
     """조회 결과를 SBDF 파일 하나로 — SQL 창·적재 후 저장 공용. 행 수를 돌려준다.
 
-    **표 크기 + 열 묶음 하나**만큼만 메모리를 쓴다(직접 pandas로 저장할 때와 같은
-    조건). 세 단계로 나눈다.
-      ① DuckDB가 결과를 임시 parquet에 바로 쓴다(`COPY`, 행 순서 보존). 연결은
-         `loader.private_query` — **열 수로 정한 작은 상한**의 별도 인스턴스다.
-         예전처럼 80%로 풀어 두면 DuckDB가 읽은 블록을 그만큼 캐시로 쥐고 있어서
-         표가 클수록 캐시도 같이 커졌다(600MB 표에서 COPY만 2GB).
-      ② 연결을 닫는다 — 캐시가 인스턴스와 함께 사라진다.
-      ③ parquet에서 열을 `loader.CHUNK_BYTES`씩 읽어 pandas 열로 붙이고 묶음은
-         버린다. 사용자 SQL을 묶음마다 다시 돌리지 않는 이유: `ORDER BY` 없는
-         조회는 실행마다 행 순서가 같다는 보장이 없어 열이 조용히 어긋난다.
+    **표 크기와 무관하게 행 묶음 하나(약 `loader.CHUNK_BYTES`)만큼만** 메모리를
+    쓴다. 예전에는 `spotfire.sbdf.export_data(pandas 프레임)`에 넘겼는데, 그 함수는
+    표 전체를 pandas로 받아 안에서 열마다 사본·NULL 마스크를 한 벌 더 만들어서
+    피크가 표의 2~3배였다 — 열을 나눠 읽는 것으로는 이 벽을 못 넘는다(한 달간의
+    메모리 오류). 이제 SBDF를 직접 흘려 쓴다(`data/sbdf_writer.py`, 공식 구현과
+    바이트가 같다). spotfire 패키지도 필요 없다.
+      ① DuckDB가 결과를 임시 parquet에 바로 쓴다(`COPY`, 행 순서 보존). row
+         group을 행 묶음 크기로 잘게 끊는다. 연결은 `loader.private_query` —
+         작은 상한의 별도 인스턴스이고, 그 상한에 걸리면 상한을 풀어 다시 한다.
+      ② 연결을 닫는다 — DuckDB 캐시가 인스턴스와 함께 사라진다.
+      ③ row group을 하나씩 읽어 SBDF table slice로 쓰고 버린다.
+    사용자 SQL을 묶음마다 다시 돌리지 않는 이유: `ORDER BY` 없는 조회는 실행마다
+    행 순서가 같다는 보장이 없다. 쓰는 중에는 `<out>.part`에 쓰고 끝나면 바꿔
+    단다 — 중간에 실패해도 반쯤 쓴 SBDF가 완성본처럼 남지 않는다.
 
-    **메모리를 추정해 미리 거부하지 않는다** — 실패는 실제로 모자랄 때만 나고,
-    그때는 메모리를 쓰지 않는 CSV·parquet을 안내한다. `report(라벨)`로 단계를
-    알린다(수 GB면 분 단위라 단계가 안 보이면 멈춘 것과 구별되지 않는다).
+    `report(라벨)`로 단계를 알린다(수 GB면 분 단위라 단계가 안 보이면 멈춘 것과
+    구별되지 않는다).
     """
-    import pandas as pd
     import pyarrow.parquet as pq
 
-    from etreport.data.loader import CHUNK_BYTES, private_query
+    from etreport.data.sbdf_writer import SbdfWriter
     say = report or (lambda _label: None)
     t0 = time.monotonic()
     body = sql.strip().rstrip(";")
-    tmp = Path(out).with_name(Path(out).name + ".part.parquet")
+    target = Path(out)
+    tmp = target.with_name(target.name + ".part.parquet")
+    part = target.with_name(target.name + ".part")
     try:
         say("DB에서 읽어 임시 파일로 옮기는 중…")
-        with private_query(db_path, f"{COPY_BASE_BYTES >> 20}MiB") as con:
-            ncols = len(con.execute(f"SELECT * FROM (\n{body}\n) LIMIT 0")
-                        .description)
-            # 이 연결만의 인스턴스라 상한을 바꿔도 다른 조회와 상관없다
-            need = COPY_BASE_BYTES + ncols * COPY_BYTES_PER_COL
-            con.execute(f"SET memory_limit='{need >> 20}MiB'")
-            path = str(tmp).replace("'", "''")
-            con.execute(f"COPY (\n{body}\n) TO '{path}' (FORMAT PARQUET)")
+        _copy_parquet(db_path, body, tmp, say)
         pf = pq.ParquetFile(tmp)
-        names, rows = pf.schema_arrow.names, pf.metadata.num_rows
-        step = max(1, CHUNK_BYTES // (8 * max(1, rows)))
-        parts = []
-        for i in range(0, len(names), step):
-            say(f"열 {i + 1:,}–{min(i + step, len(names)):,} / {len(names):,} 읽는 중…")
-            # 이름으로 골라도 된다 — COPY가 같은 이름 열을 `a_1`처럼 바꿔 쓴다
-            tbl = pf.read(columns=names[i:i + step])
-            # self_destruct: 열을 옮기는 대로 Arrow 버퍼를 푼다(묶음이 두 벌 살지 않게)
-            parts.append(tbl.to_pandas(self_destruct=True, split_blocks=True))
-            del tbl
+        rows = pf.metadata.num_rows
+        cols = len(pf.schema_arrow.names)
+        say(f"{rows:,}행 × {cols:,}열 ({time.monotonic() - t0:.0f}초) · SBDF 쓰는 중…")
+        with part.open("wb", buffering=1 << 20) as f:
+            w = SbdfWriter(f, pf.schema_arrow)
+            for g in range(pf.num_row_groups):
+                # 묶음 하나만 메모리에 — 쓰고 나면 다음 묶음이 자리를 넘겨받는다
+                w.write(pf.read_row_group(g))
+                say(f"SBDF 쓰는 중… {w.rows:,} / {rows:,}행")
+            w.close()
         del pf
-        # 열마다 블록이 따로라 붙일 때 값을 복사하지 않는다(블록을 합치지 않음)
-        full = pd.concat(parts, axis=1) if parts else pd.DataFrame()
-        del parts
-        cols = full.shape[1]
-        say(f"{rows:,}행 × {cols:,}열 읽음 ({time.monotonic() - t0:.0f}초) "
-            "· SBDF 쓰는 중…")
-        sbdf.export_data(full, out)
-        del full
+        part.replace(target)
     except (MemoryError, duckdb.OutOfMemoryException) as e:
         raise MemoryError(
             f"SBDF로 옮길 메모리가 모자랍니다 — {e}\n\n"
             "CSV나 parquet으로 저장하면 메모리를 거의 쓰지 않습니다"
-            "(Spotfire에서 같은 결과로 열립니다). 아니면 조건을 좁혀 주세요.") from e
+            "(Spotfire에서 같은 결과로 열립니다).") from e
     finally:
         tmp.unlink(missing_ok=True)
-    log.info("SBDF 저장 %s — %d행, %.0f초", out, rows, time.monotonic() - t0)
+        part.unlink(missing_ok=True)
+    log.info("SBDF 저장 %s — %d행 × %d열, %.0f초", out, rows, cols,
+             time.monotonic() - t0)
     return rows
 
 
-def import_sbdf() -> object | None:
-    """SBDF 모듈을 돌려준다 — 공식 spotfire → 사내 레거시 순.
+def _copy_parquet(db_path: str, body: str, tmp: Path,
+                  say: Callable[[str], None]) -> None:
+    """사용자 SQL 결과를 row group이 작은 parquet으로 — SBDF 묶음의 원천.
 
-    둘 다 없으면 None (호출자가 경고만 남기고 건너뛴다).
+    row group 하나가 곧 SBDF에 쓸 때 메모리에 올라오는 묶음이다(`CHUNK_BYTES`).
+    처음에는 열 수로 정한 작은 상한으로 하고(캐시가 표만큼 자라지 않게), DuckDB가
+    그 상한에서 모자라다고 하면 **상한을 풀어**(물리 메모리의 80%, DuckDB 기본값)
+    한 번 더 한다 — 넘는 몫은 `temp_directory`로 흘러가 느려질 뿐 저장은 된다.
     """
-    try:
-        import spotfire.sbdf as sbdf  # PyPI의 공식 spotfire 패키지
-        return sbdf
-    except ImportError:
-        pass
-    try:
-        import sbdf  # 사내 구버전 라이브러리
-        return sbdf
-    except ImportError:
-        return None
+    from etreport.data.loader import CHUNK_BYTES, private_query, total_memory_bytes
+    path = str(tmp).replace("'", "''")
+    need = None
+    for attempt in range(2):
+        limit = (f"{COPY_BASE_BYTES >> 20}MiB" if attempt == 0 else
+                 f"{max(need or 0, int((total_memory_bytes() or 8 << 30) * 0.8)) >> 20}MiB")
+        try:
+            with private_query(db_path, limit) as con:
+                ncols = len(con.execute(f"SELECT * FROM (\n{body}\n) LIMIT 0")
+                            .description)
+                if attempt == 0:
+                    # 이 연결만의 인스턴스라 상한을 바꿔도 다른 조회와 상관없다
+                    need = COPY_BASE_BYTES + ncols * COPY_BYTES_PER_COL
+                    con.execute(f"SET memory_limit='{need >> 20}MiB'")
+                group = max(MIN_GROUP_ROWS, CHUNK_BYTES // (8 * max(1, ncols)))
+                con.execute(f"COPY (\n{body}\n) TO '{path}' "
+                            f"(FORMAT PARQUET, ROW_GROUP_SIZE {group})")
+            return
+        except duckdb.OutOfMemoryException as e:
+            if attempt:
+                raise
+            log.warning("SBDF 임시 파일 — 작은 상한에서 모자람(%s), 상한을 풀어 다시", e)
+            say("메모리 상한을 풀어 다시 옮기는 중… (느려질 수 있습니다)")
+            tmp.unlink(missing_ok=True)
 
 
 def copy_to(db_path: str, sql: str, out: str, fmt: str) -> str:
@@ -164,13 +177,9 @@ def save_wide(preset, on_log: Callable[[str], None] | None = None) -> list[str]:
             say(f"⚠ et_data.csv 저장 실패 — {e}")
 
     if preset.save_sbdf:
-        sbdf = import_sbdf()
-        if sbdf is None:
-            say("⚠ SBDF 저장 건너뜀 — spotfire/sbdf 라이브러리를 찾을 수 없습니다")
-            return saved
         try:
             export_sbdf(db_path, "SELECT * FROM et_data", str(base) + ".sbdf",
-                        sbdf, report=say)
+                        report=say)
             saved.append(str(base) + ".sbdf")
         except Exception as e:                       # noqa: BLE001
             say(f"⚠ et_data.sbdf 저장 실패 — {e}")

@@ -113,7 +113,8 @@ myenv/bin/ruff check --fix .                        # 안전한 것만 자동 �
 | `test_requests_9.py` | 요청 9건 — 리포트 X 스케일·한쪽 범위·흔적 없는 제외·드래그 네모·plot별 제외·그룹 스타일 보존·PPT 색·막대 |
 | `test_requests_14.py` | 요청 14건 — GEN 조건·적재 보전·산점도 설명·공통 legend·SPEC 열·조건 모드(LIKE·부등호)·예약 실행 왕복·계측/tracking 재부착·step_seq 표 |
 | `test_requests_13.py` | 요청 13건 — 단일 exe·리소스 경로·빌드 스탬프·fab tracking 이름 컬럼·조회 조건 자동 채움·boxplot·plot 종류·VARCHAR 읽기·Tukey 필터·예약 실행 |
-| `test_export_safety.py` | 적재 후 자동 [적용] 없음 · SBDF는 메모리 추정으로 미리 거부하지 않는다 · CSV/parquet은 COPY 그대로 · 열이 많은 DB도 SQL 창·내보내기가 읽기 상한에 막히지 않는다 |
+| `test_sbdf_writer.py` | SBDF 흘려 쓰기 — 공식 sbdf-c와 바이트 동일 · 되읽은 값 · 날짜·바이너리·사전·빈 결과 |
+| `test_export_safety.py` | 적재 후 자동 [적용] 없음 · SBDF는 메모리 추정으로 미리 거부하지 않는다 · SBDF row group 스트리밍·상한 풀어 재시도 · CSV/parquet은 COPY 그대로 · 열이 많은 DB도 SQL 창·내보내기가 읽기 상한에 막히지 않는다 |
 | `test_ui_feature_requests.py` | 실험 조건 열이 범주 축으로 붙는다 · 빈 심볼 · 요약 표 복사(HTML: 병합·색 + TSV) |
 | `test_extract_skip_empty.py` | 빈 청크 건너뛰기 · 날짜 프로브(GEN) · 청크 폭(개발자 모드) |
 | `test_bigset.py` (slow) | 실측 규모 성능·정확성 회귀 (`-s`로 단계별 시간 출력) |
@@ -638,16 +639,22 @@ different configuration`), `duckdb.connect(..., read_only=True)`를 직접 부�
   `SET`으로 올린다(열 때 설정이 다르면 같은 파일의 다른 연결과 충돌하고,
   `RESET memory_limit`은 표시 값만 바뀌고 실제 상한은 그대로다). 규칙은
   `test_export_safety.test_wide_db_export_is_not_blocked_by_read_cap`.
-- **SBDF는 표를 메모리에 올려야 하므로 따로 간다**(`exporting.export_sbdf`). DuckDB는
-  읽은 블록을 상한까지 캐시로 쥐고 있어서, 80%로 풀어 둔 채 표를 통째로 받으면
-  캐시·Arrow·pandas가 겹쳐 피크가 표의 3배를 넘었다. 그래서 ① `loader.private_query`
-  (빈 메모리 DB에 파일을 READ_ONLY로 ATTACH — **자기 상한을 가진 별도 인스턴스**라
-  `열 수 × 1MB + 512MB`로 작게 잡아도 아무도 떨어뜨리지 않는다)로 임시 parquet에
-  COPY하고 ② 연결을 닫은 뒤 ③ parquet에서 열을 `CHUNK_BYTES`씩 읽어 pandas로
-  붙인다. 사용자 SQL을 묶음마다 다시 돌리지 않는다 — `ORDER BY` 없는 조회는 행 순서가
-  보장되지 않아 열이 조용히 어긋난다. 실측(25만 행 × 300열, 표 574MB): 피크
-  1.9GB → 1.15GB, 두 배 행(표 1.15GB)은 1.7GB — 표 크기 + 약 0.5GB.
-  규칙은 `test_export_safety.test_sbdf_column_batches_equal_one_shot_read`.
+- **SBDF는 라이브러리를 거치지 않고 행 묶음으로 흘려 쓴다**(2026-12-01,
+  `data/sbdf_writer.py` + `exporting.export_sbdf`). `spotfire.sbdf.export_data()`는
+  pandas 프레임 **하나**만 받고 안에서 열마다 `fillna` 사본·NULL 마스크를 한 벌
+  더 만들어서, 열을 어떻게 나눠 읽어도 피크가 표의 2~3배였다(한 달간 현장 메모리
+  오류의 원인 — 표가 커질수록 반드시 터진다). SBDF는 원래 table slice(행 묶음)를
+  이어 쓰는 형식이라 묶음 하나씩 쓰고 버리면 표 크기와 무관하다. 순서: ①
+  `loader.private_query`(자기 상한을 가진 별도 인스턴스)로 임시 parquet에 COPY —
+  **row group을 `CHUNK_BYTES` 크기로** 끊는다. 작은 상한에서 DuckDB가 모자라면
+  상한을 풀어(80%) 한 번 더 한다 ② 연결을 닫는다 ③ row group을 하나씩 읽어 table
+  slice로 쓴다. `<out>.part`에 쓰고 끝나면 바꿔 단다. 작성기는 공식 sbdf-c와
+  **바이트가 같다**(`encoding_rle=False` 기준 — `tests/test_sbdf_writer.py`가
+  spotfire가 있으면 대조, 없으면 자체 리더로 확인). spotfire 패키지가 없어도 된다.
+  실측(300열, 1.5% NULL): 25만 행 피크 1.97GB → 1.23GB, 100만 행(표 2.3GB)
+  7.0GB → **1.35GB** — 피크는 COPY 상한(512MB + 열 수 × 1MB) 쪽이 정하고 행 수로
+  늘지 않는다. 사용자 SQL을 묶음마다 다시 돌리지 않는다(`ORDER BY` 없는 조회는 행
+  순서가 보장되지 않는다).
 - 컬럼 이름은 고정하지 않고 `data/compat.py`의 `ROLE_ALIASES`로 역할을 추론한다
   (`root_lot_id|lot_id|lot`, `wafer_id|slot_no`, `tkout_time|create_dttm` …).
   long(`item_id`/`value`) 테이블이면 `select_sql()`이 PIVOT으로 wide화한다.

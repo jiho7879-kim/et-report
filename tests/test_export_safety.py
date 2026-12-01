@@ -24,6 +24,12 @@ def _wide_db(tmp_path, rows=20000, items=300) -> str:
     return str(path)
 
 
+def _read_sbdf(path):
+    """SBDF를 되읽는다 — 공식 spotfire 리더가 있으면 그것으로, 없으면 건너뛴다."""
+    sbdf = pytest.importorskip("spotfire.sbdf")
+    return sbdf.import_data(str(path))
+
+
 def test_sbdf_is_not_gated_by_memory_estimate(tmp_path, monkeypatch):
     """★ SBDF는 추정으로 미리 거부하지 않는다 — 가용 메모리가 바닥이라 읽혀도 쓴다.
 
@@ -32,12 +38,14 @@ def test_sbdf_is_not_gated_by_memory_estimate(tmp_path, monkeypatch):
     """
     from etreport.data import extractor
     monkeypatch.setattr(extractor, "available_memory_bytes", lambda: 10)
-    sbdf, labels = Mock(), []
+    labels = []
+    out = tmp_path / "out.sbdf"
     n = exporting.export_sbdf(_wide_db(tmp_path), "select * from et_data;",
-                              "out.sbdf", sbdf, report=labels.append)
+                              str(out), report=labels.append)
     assert n == 20000
-    assert sbdf.export_data.call_args[0][0].shape == (20000, 301)
-    assert "20,000행 × 301열" in labels[-1]          # 단계가 보인다
+    assert out.stat().st_size > 20000 * 300 * 8
+    assert any("20,000행 × 301열" in s for s in labels)     # 단계가 보인다
+    assert labels[-1] == "SBDF 쓰는 중… 20,000 / 20,000행"
 
 
 def test_wide_db_export_is_not_blocked_by_read_cap(tmp_path, monkeypatch):
@@ -54,36 +62,71 @@ def test_wide_db_export_is_not_blocked_by_read_cap(tmp_path, monkeypatch):
     sql = "select * from et_data"
     assert preview_query(db, sql)[0].shape == (200, 201)
     exporting.copy_to(db, sql, str(tmp_path / "q.parquet"), "parquet")
-    assert exporting.export_sbdf(db, sql, "q.sbdf", Mock()) == 40000
+    assert exporting.export_sbdf(db, sql, str(tmp_path / "q.sbdf")) == 40000
 
 
-def test_sbdf_column_batches_equal_one_shot_read(tmp_path, monkeypatch):
-    """★ 열을 묶음으로 나눠 붙여도 한 번에 읽은 것과 값·열 순서·행 순서가 같다.
+def test_sbdf_streams_row_groups_and_round_trips(tmp_path, monkeypatch):
+    """★ 행 묶음으로 나눠 써도 한 번에 읽은 것과 값·열 순서·행 순서가 같다.
 
-    같은 이름 열(`a_1`로 바뀐다)과 문자열 열도 섞는다. 임시 parquet은 남지 않는다.
+    같은 이름 열(`a_1`로 바뀐다)·문자열·NULL을 섞는다. 묶음이 여러 개 생기고
+    임시 parquet·`.part` 파일은 남지 않는다.
     """
+    import numpy as np
+
     from etreport.data import loader
-    db = _wide_db(tmp_path, rows=3000, items=40)
-    monkeypatch.setattr(loader, "CHUNK_BYTES", 8 * 3000 * 7)   # 7열씩 → 6묶음
-    sql = "select i3 as a, i5 as a, 'L' || k as lot, * from et_data order by k desc"
-    sbdf, labels = Mock(), []
+    db = _wide_db(tmp_path, rows=9000, items=40)
+    monkeypatch.setattr(loader, "CHUNK_BYTES", 8 * 42 * 2048)  # 2,048행씩 → 5묶음
+    sql = ("select i3 as a, i5 as a, 'L' || k as lot, "
+           "case when k % 7 = 0 then null else i1 end as holes, * "
+           "from et_data order by k desc")
+    labels = []
     out = tmp_path / "x.sbdf"
-    assert exporting.export_sbdf(db, sql, str(out), sbdf, report=labels.append) == 3000
-    got = sbdf.export_data.call_args[0][0]
+    assert exporting.export_sbdf(db, sql, str(out), report=labels.append) == 9000
+    assert sum("SBDF 쓰는 중… " in s and "/" in s for s in labels) == 5
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["data.duckdb", "x.sbdf"]
+    got = _read_sbdf(out)
     with duckdb.connect(db, read_only=True) as c:
         want = c.execute(sql).df()
     assert list(got.columns) == ["a", "a_1", *want.columns[2:]]
-    assert (got.to_numpy() == want.to_numpy()).all()
-    assert sum("읽는 중" in s for s in labels) == 7               # 묶음이 보인다
-    assert list(tmp_path.glob("*.part.parquet")) == []
+    assert list(got["lot"]) == list(want["lot"])
+    num = [c for c in want.columns[2:] if c != "lot"]
+    np.testing.assert_array_equal(got[num].to_numpy(float), want[num].to_numpy(float))
+    assert got["holes"].isna().sum() == want["holes"].isna().sum() > 0
 
 
-def test_sbdf_memory_failure_points_to_streaming_formats(tmp_path):
-    sbdf = Mock()
-    sbdf.export_data.side_effect = MemoryError("boom")
+def test_sbdf_retries_copy_without_cap_when_duckdb_runs_out(tmp_path, monkeypatch):
+    """★ 작은 상한에서 DuckDB가 모자라다고 하면 상한을 풀어 다시 한다(느려도 저장)."""
+    from contextlib import contextmanager
+
+    from etreport.data import loader
+    real, limits = loader.private_query, []
+
+    @contextmanager
+    def flaky(db_path, memory_limit):
+        limits.append(memory_limit)
+        with real(db_path, memory_limit) as con:
+            if len(limits) == 1:
+                raise duckdb.OutOfMemoryException("Out of Memory Error: test")
+            yield con
+    monkeypatch.setattr(loader, "private_query", flaky)
+    labels = []
+    n = exporting.export_sbdf(_wide_db(tmp_path, 100, 3), "select * from et_data",
+                              str(tmp_path / "o.sbdf"), report=labels.append)
+    assert n == 100 and len(limits) == 2
+    assert any("상한을 풀어" in s for s in labels)
+
+
+def test_sbdf_memory_failure_points_to_streaming_formats(tmp_path, monkeypatch):
+    from etreport.data import sbdf_writer
+
+    def boom(*_a, **_k):
+        raise MemoryError("boom")
+    monkeypatch.setattr(sbdf_writer.SbdfWriter, "write", boom)
+    out = tmp_path / "out.sbdf"
     with pytest.raises(MemoryError, match="CSV나 parquet"):
         exporting.export_sbdf(_wide_db(tmp_path, 10, 2), "select * from et_data",
-                              "out.sbdf", sbdf)
+                              str(out))
+    assert not out.exists() and not (tmp_path / "out.sbdf.part").exists()
 
 
 def test_handoff_populates_lots_without_applying():

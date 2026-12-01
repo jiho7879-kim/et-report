@@ -2,8 +2,7 @@
 
 적재된 DuckDB를 **읽기 전용**으로 열고 자유 SQL을 돌린다. 기본 적재 결과와
 별개로, 필요한 조건만 뽑아 다른 도구(Spotfire 등)로 넘기기 위한 창이다.
-SBDF는 공식 spotfire 패키지가 있으면 그것을, 없으면 사내 라이브러리를 쓴다.
-둘 다 없으면 CSV/parquet으로 안내한다(import_sbdf — exporting.py).
+SBDF는 라이브러리 없이 행 묶음으로 흘려 쓴다(export_sbdf — exporting.py).
 """
 from __future__ import annotations
 
@@ -27,7 +26,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
 )
 
-from etreport.data.exporting import copy_to, export_sbdf, import_sbdf
+from etreport.data.exporting import copy_to, export_sbdf
 
 log = logging.getLogger(__name__)
 
@@ -238,14 +237,6 @@ class SqlExportDialog(QDialog):
     def _save_sbdf(self) -> None:
         if not self._ready():
             return
-        sbdf = import_sbdf()
-        if sbdf is None:
-            QMessageBox.information(
-                self, "SBDF",
-                "sbdf 라이브러리를 찾을 수 없습니다.\n\n"
-                "Spotfire로 넘기실 거라면 CSV 또는 parquet으로 저장한 뒤\n"
-                "Spotfire에서 불러오셔도 동일한 결과가 됩니다.")
-            return
         p, _ = QFileDialog.getSaveFileName(self, "SBDF 저장", "query.sbdf",
                                            "SBDF (*.sbdf)")
         if not p:
@@ -255,7 +246,7 @@ class SqlExportDialog(QDialog):
 
         def work(report) -> str:
             # 수 GB면 분 단위가 걸린다 — 화면을 멈추지 않게 워커에서, 단계를 알리며
-            self.n_rows = export_sbdf(self.db_path, sql, p, sbdf,
+            self.n_rows = export_sbdf(self.db_path, sql, p,
                                       report=lambda label: report(0, 0, label))
             return p
         run_in_background(self, "SBDF 저장", work, done=self._done,
