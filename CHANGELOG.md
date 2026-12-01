@@ -1,5 +1,22 @@
 ## (미배포)
 
+### 자동 업데이트 · 버전 정비 (2026-12-01)
+
+- 버전을 사내 배포본과 같은 **1.6.0**으로 맞추고 원본을 `__version__` 하나로 했다
+  (pyproject는 그 값을 읽는다). 소스가 1.3.0이라 1.6.0 exe가 실행될 때마다 같은
+  버전을 "새 버전"으로 보거나, 받은 exe도 다시 옛 버전이라 말하는 일이 생겼다.
+- private 저장소에서 exe를 받지 못하던 문제 — `browser_download_url`은 토큰을 줘도
+  로그인 HTML을 돌려준다. API 자산 주소(`Accept: application/octet-stream`)로 받고,
+  받은 파일이 정말 exe인지(머리 `MZ`·크기) 확인한 뒤에만 교체한다.
+- Releases 전체에서 **가장 높은 버전**을 고른다(`releases/latest`는 가장 최근에 만든
+  릴리스). 태그는 `v1.6.0`·`V1.6.0`·`ETReport-1.6.0` 모두 읽는다.
+- [도움말] → [업데이트 확인…]: 최신/새 버전/실패 이유(토큰·권한·연결)를 보여 준다.
+  교체 후 처음 뜨면 "v… → v… 업데이트되었습니다", 교체가 실패했으면 경고 토스트.
+- 시험: `--as-version X.Y.Z` · `--update-source <폴더>` · `--check-update`,
+  `tools/update_sandbox.py`(로컬 릴리스로 교체·재시작까지).
+- `build_release.py --publish`가 앱이 보는 저장소(`checker.OWNER/REPO`, GHE 호스트)에
+  올리고 노트는 그 버전 절만 쓴다(예전에는 `pde-tools/et-report`에 CHANGELOG 전체).
+
 ### SQL 창 내보내기 — 열이 많은 DB에서 시작도 못 하던 문제 (2026-10-24)
 
 item이 수천 개인 DB에서 SQL 창의 [실행]과 CSV·parquet·SBDF 저장(적재 후 저장

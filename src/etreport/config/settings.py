@@ -109,6 +109,9 @@ class AnalysisConfig:
 class Settings:
     schema: int = SCHEMA_VERSION
     skipped_version: str | None = None          # 업데이트 건너뛰기
+    # 마지막으로 실행한 버전 — 다음 실행에서 버전이 바뀌었으면 "업데이트됨"을 알린다
+    # (자동 교체가 정말 됐는지 사용자가 눈으로 확인하는 유일한 신호).
+    last_run_version: str | None = None
     extract_presets: list[ExtractPreset] = field(default_factory=list)
     analysis_configs: list[AnalysisConfig] = field(default_factory=list)
     last_extract_preset: str = ""
@@ -137,6 +140,7 @@ class Settings:
         raw.pop("schema", None)
         s = cls(
             skipped_version=raw.get("skipped_version"),
+            last_run_version=raw.get("last_run_version"),
             last_extract_preset=raw.get("last_extract_preset", ""),
             last_analysis_config=raw.get("last_analysis_config", ""),
             dock_tools_open=bool(raw.get("dock_tools_open", False)),

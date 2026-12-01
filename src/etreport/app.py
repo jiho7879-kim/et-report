@@ -195,6 +195,15 @@ def _build_parser():
                     help="데모를 화면에만 올린다 — 번들 파일·가짜 소스 없이")
     ap.add_argument("--no-update", action="store_true",
                     help="시작 시 새 버전 확인을 건너뛴다")
+    # 업데이트 시험 — 소스의 버전 숫자를 고쳐 빌드하지 않고 흐름 전체를 밟는다.
+    ap.add_argument("--as-version", metavar="X.Y.Z", default="",
+                    help="이 버전인 척 업데이트를 확인한다(시험용 — 재시작에 따라가지 않음)")
+    ap.add_argument("--update-source", metavar="폴더|URL", default="",
+                    help="GitHub 대신 이 폴더의 exe(이름에 버전)로 업데이트를 확인한다 "
+                         "(환경변수 ETREPORT_UPDATE_SOURCE와 같다)")
+    ap.add_argument("--check-update", action="store_true",
+                    help="창 없이 업데이트 확인 결과만 적고 끝낸다 "
+                         "(종료 코드 0=최신 · 10=새 버전 · 1=실패)")
     # 예약 실행(§13) — 창을 띄우지 않고 추출·적재만 하고 끝난다.
     # 작업 스케줄러가 이 인자로 exe를 부른다(etreport/schedule.py).
     ap.add_argument("--run-extract", metavar="프리셋",
@@ -220,6 +229,20 @@ def main(argv: list[str] | None = None) -> int:
     log.info("%s 시작 — %s · Python %s · %s", APP_NAME, build_info().label(),
              sys.version.split()[0], sys.platform)
     _install_excepthook(log)
+
+    from etreport import version
+    from etreport.update import checker
+    try:
+        version.set_pretend(args.as_version)
+    except ValueError as e:
+        log.error("%s", e)
+        return 2
+    if args.update_source:
+        checker.set_source(args.update_source)
+    if version.is_pretend() or args.update_source:
+        log.info("업데이트 시험 — 현재 %s · 소스 %s", version.label(), checker.source())
+    if args.check_update:
+        return _check_update_cli(log)
 
     # 예약 실행 — **창을 만들기 전에** 갈라진다. QApplication을 띄우지 않는다
     # (창 없는 세션에서 그 자리에 멈출 수 있고, 파이프라인은 Qt가 필요 없다).
@@ -265,6 +288,8 @@ def main(argv: list[str] | None = None) -> int:
         except Exception as e:               # noqa: BLE001
             log.warning("업데이트 확인 생략: %s", e)
 
+    _note_version_change(win, settings, log)
+
     code = app.exec()
     try:
         # 데모는 설정을 저장하지 않는다 — 사용자의 settings.json에 데모 파일
@@ -277,6 +302,49 @@ def main(argv: list[str] | None = None) -> int:
         log.error("설정 저장 실패: %s", e)
     log.info("종료 (code=%d)", code)
     return code
+
+
+def _check_update_cli(log) -> int:
+    """`--check-update` — 결과를 콘솔(있으면)과 로그에 적고 종료 코드로 알린다."""
+    from etreport.update import checker
+    res = checker.check()
+    lines = [res.summary(), *(f"  {s}" for s in res.seen)]
+    for line in lines:
+        log.info("%s", line)
+    if sys.stdout is not None:             # 배포 exe(--windowed)에는 콘솔이 없다
+        print("\n".join(lines))
+    if res.error:
+        return 1
+    return 10 if res.info else 0
+
+
+def _note_version_change(win, settings, log) -> None:
+    """버전이 바뀌어 처음 뜬 실행이면 알린다 — 자동 교체가 됐다는 확인.
+
+    교체 배치가 실패를 남겼으면(`apply_update.log`) 그것도 말한다. 배치는 창이
+    없어서, 실패해도 예전 exe가 그냥 다시 떠서 사용자는 아무것도 모른다.
+    """
+    from etreport import __version__
+    from etreport.paths import update_tmp_dir
+    prev = settings.last_run_version
+    settings.last_run_version = __version__
+    msg = ""
+    if prev and prev != __version__:
+        msg = f"v{prev} → v{__version__} 업데이트되었습니다"
+        log.info("%s", msg)
+    blog = update_tmp_dir() / "apply_update.log"
+    try:
+        text = blog.read_text(encoding="ascii", errors="replace") if blog.exists() else ""
+        if "failed after" in text:
+            msg = "업데이트 교체에 실패했습니다 — 로그: " + str(blog)
+            log.warning("%s\n%s", msg, text[-2000:])
+        if text:
+            blog.unlink()
+    except OSError as e:
+        log.debug("업데이트 로그를 읽지 못함: %s", e)
+    if msg:
+        from etreport.ui.widgets.toast import toast
+        toast(win, msg)
 
 
 def _seed_catalog(catalog) -> None:

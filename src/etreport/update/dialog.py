@@ -16,17 +16,23 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
 )
 
-from etreport import __version__
+from etreport import version
 from etreport.paths import update_tmp_dir
 from etreport.update import apply as upd_apply
 from etreport.update import checker
 
 
 class _CheckThread(QThread):
-    found = Signal(object)          # UpdateInfo | None
+    found = Signal(object)          # CheckResult
 
     def run(self) -> None:
-        self.found.emit(checker.check_for_update())
+        try:
+            res = checker.check()
+        except Exception as e:      # noqa: BLE001 — 스레드에서 죽으면 아무도 모른다
+            res = checker.CheckResult(current=version.current(),
+                                      error=f"{e.__class__.__name__}: {e}")
+        checker.log.info("업데이트 확인: %s", res.summary().replace("\n", " "))
+        self.found.emit(res)
 
 
 class _DownloadThread(QThread):
@@ -59,7 +65,8 @@ class UpdateDialog(QDialog):
         lay = QVBoxLayout(self)
         head = QLabel(
             f"<b style='font-size:15px'>새 버전이 있습니다</b><br>"
-            f"현재 v{__version__}  →  <b>{info.tag}</b>"
+            f"현재 {version.label()}  →  <b>v{info.version}</b>"
+            f"<br><span style='color:gray'>{info.asset_name}</span>"
         )
         head.setTextFormat(Qt.RichText)
         lay.addWidget(head)
@@ -136,14 +143,30 @@ class UpdateDialog(QDialog):
             b.setEnabled(True)
 
 
-def check_async(parent, settings) -> None:
-    """앱 시작 후 호출. 새 버전이 있고 건너뛴 버전이 아니면 창을 띄운다."""
+def check_async(parent, settings, manual: bool = False) -> None:
+    """새 버전이 있으면 선택 창을 띄운다.
+
+    시작할 때(`manual=False`)는 조용하다 — 실패·최신이면 로그만 남기고, 건너뛰기로
+    고른 버전은 묻지 않는다. [도움말] → [업데이트 확인](`manual=True`)은 결과를
+    **반드시 말한다**: 예전에는 실패가 로그에만 남아서 "업데이트가 안 된다"가
+    토큰 문제인지·네트워크인지·릴리스가 없는 것인지 현장에서 알 길이 없었다.
+    """
     th = _CheckThread(parent)
 
-    def _on_found(info) -> None:
+    def _on_found(res) -> None:
+        info = res.info
+        if manual and info is None:
+            from PySide6.QtWidgets import QMessageBox
+            text = res.summary()
+            if res.seen:
+                text += "\n\n찾은 버전:\n  " + "\n  ".join(res.seen[:8])
+            box = QMessageBox.warning if res.error else QMessageBox.information
+            box(parent, "업데이트 확인", text)
+            return
         if info is None:
             return
-        if info.version == getattr(settings, "skipped_version", None):
+        if not manual and info.version == getattr(settings, "skipped_version", None):
+            checker.log.info("v%s는 건너뛰기로 한 버전이라 묻지 않음", info.version)
             return
         UpdateDialog(info, settings, parent).exec()
 

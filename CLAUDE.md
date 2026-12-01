@@ -115,6 +115,7 @@ myenv/bin/ruff check --fix .                        # 안전한 것만 자동 �
 | `test_requests_13.py` | 요청 13건 — 단일 exe·리소스 경로·빌드 스탬프·fab tracking 이름 컬럼·조회 조건 자동 채움·boxplot·plot 종류·VARCHAR 읽기·Tukey 필터·예약 실행 |
 | `test_export_safety.py` | 적재 후 자동 [적용] 없음 · SBDF는 메모리 추정으로 미리 거부하지 않는다 · CSV/parquet은 COPY 그대로 · 열이 많은 DB도 SQL 창·내보내기가 읽기 상한에 막히지 않는다 |
 | `test_ui_feature_requests.py` | 실험 조건 열이 범주 축으로 붙는다 · 빈 심볼 · 요약 표 복사(HTML: 병합·색 + TSV) |
+| `test_update.py` | 버전 원본 하나 · 태그/파일 이름 버전 읽기 · 가장 높은 릴리스 · API 주소로 받기 · HTML/LFS 거부 · `--as-version`·`--update-source`·`--check-update` |
 | `test_extract_skip_empty.py` | 빈 청크 건너뛰기 · 날짜 프로브(GEN) · 청크 폭(개발자 모드) |
 | `test_bigset.py` (slow) | 실측 규모 성능·정확성 회귀 (`-s`로 단계별 시간 출력) |
 
@@ -866,10 +867,33 @@ ALIAS여야 하고, 아니면 그 행만 건너뛴다.
 
 ## 릴리스
 
-`src/etreport/__init__.py`의 `__version__` 하나가 태그(`vX.Y.Z`)·자산 이름·업데이트
-체커 비교의 기준이다. 릴리스 시 이 값과 `CHANGELOG.md`를 함께 올린다.
-(현재 `__version__`/`pyproject.toml`은 1.3.0인데 CHANGELOG는 1.7.3까지 있다 —
-다음 릴리스 전에 맞춰야 한다.)
+`src/etreport/__init__.py`의 `__version__` **하나**가 버전의 원본이다(지금 1.6.0 =
+사내 배포본). `pyproject.toml`은 `dynamic = ["version"]`으로 그 값을 읽고, 빌드
+스탬프·exe 이름·태그(`vX.Y.Z`)·업데이트 비교가 전부 이 값을 따른다 — 다른 곳에
+숫자를 적지 않는다(`tests/test_update.py`가 지킨다). 릴리스 시 이 값과
+`CHANGELOG.md`의 `## vX.Y.Z` 절을 함께 올린다(`--publish`는 그 절만 노트로 쓴다).
+
+**업데이트 확인**(`update/checker.py: check()`)은 예외를 던지지 않고 `CheckResult`
+(찾은 버전·실패 이유)를 돌려준다. 순서: GitHub **Releases 전체에서 가장 높은 버전**
+(`releases/latest`가 아니다 — 예전 버전을 다시 올리면 그게 최신이 된다) → Releases가
+없으면 저장소 폴더(`REPO_PATHS`)의 이름에 버전이 든 exe. 버전은 태그·파일 이름에서
+`parse_version()`으로 숫자만 읽는다. 받을 때는 **API 자산 주소 + `Accept:
+application/octet-stream`**이 먼저다 — private 저장소에서 `browser_download_url`은
+로그인 HTML을 200으로 준다. 받은 파일은 교체 전에 `verify()`가 머리 바이트(`MZ`/`PK`)와
+크기를 본다. 시작할 때 확인은 조용하고, [도움말] → [업데이트 확인…]은 결과를 반드시
+말한다. 교체된 exe가 처음 뜨면 `Settings.last_run_version`으로 "업데이트되었습니다"
+토스트를, 배치가 실패를 남겼으면(`apply_update.log`) 그 경고를 띄운다.
+
+**업데이트 시험 — 버전 숫자를 고쳐 빌드하지 않는다.**
+```bash
+ETReport.exe --as-version 1.0.0                     # 이 버전인 척 확인(재시작엔 안 따라감)
+ETReport.exe --update-source D:\fake_release        # GitHub 대신 폴더의 ETReport-X.Y.Z*.exe
+ETReport.exe --check-update                         # 창 없이 결과만(0 최신·10 새 버전·1 실패)
+python tools/update_sandbox.py                      # 설치본+로컬 릴리스 상자 → 교체·재시작까지
+```
+`--as-version`을 **환경변수로 두지 않은 이유**: 배치가 새 exe를 띄울 때 환경을
+물려주므로, 갱신된 exe도 옛 버전인 척해서 업데이트 창이 끝없이 뜬다. 반대로 소스는
+`ETREPORT_UPDATE_SOURCE` 환경변수로 넘겨야 재시작한 exe도 같은 로컬 폴더를 본다.
 
 업데이트는 **자산 확장자로 교체 방식을 정한다**(`update/apply.py: plan()`).
 `.exe`면 파일 하나를 `copy /Y`로 덮어쓰고, `.zip`이면 예전처럼 풀어서 robocopy로
@@ -879,8 +903,7 @@ ALIAS여야 하고, 아니면 그 행만 건너뛴다.
 
 ## 사내 식별자 (공개 전 확인 — `PUSH.md`)
 
-`update/checker.py`의 `API_BASE/OWNER/REPO`, `build/build_release.py`의
-`--repo pde-tools/et-report`, `data/querybuilder.py`의 테이블 `eds.f_et_test`,
+`update/checker.py`의 `API_BASE/OWNER/REPO/TOKEN`(`--publish`도 이 값을 쓴다), `data/querybuilder.py`의 테이블 `eds.f_et_test`,
 `docs/`의 item alias·step ID가 사내 정보다. `.gitignore`가 `*.duckdb`,
 `*.parquet`, `*.xlsx`, `settings.json` 등을 막아 실제 계측 데이터는 커밋되지 않는다.
 

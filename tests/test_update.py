@@ -1,0 +1,241 @@
+"""자동 업데이트 — 버전 원본 · 확인 · 받기 검사 · 시험 수단.
+
+GitHub는 가짜 `requests.get`으로, 로컬 소스는 tmp 폴더로 대신한다.
+"""
+from __future__ import annotations
+
+import sys
+import tomllib
+from pathlib import Path
+
+import pytest
+import requests
+
+from etreport import __version__, version
+from etreport.update import checker
+
+ROOT = Path(__file__).resolve().parents[1]
+EXE = b"MZ" + b"\0" * 62
+
+
+@pytest.fixture(autouse=True)
+def _reset(monkeypatch):
+    monkeypatch.delenv(checker.SOURCE_ENV, raising=False)
+    yield
+    version.set_pretend(None)
+    checker.set_source(None)
+
+
+# ── 버전 원본 ─────────────────────────────────────────────
+def test_version_has_one_source_and_is_deployed_value():
+    assert __version__ == "1.6.0"
+    proj = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    assert "version" not in proj["project"]          # 숫자를 두 곳에 두지 않는다
+    assert "version" in proj["project"]["dynamic"]
+    assert proj["tool"]["setuptools"]["dynamic"]["version"]["attr"] == \
+        "etreport.__version__"
+
+
+@pytest.mark.parametrize("text,want", [
+    ("v1.6.0", "1.6.0"), ("V1.6.0", "1.6.0"), ("1.6", "1.6"),
+    ("ETReport-1.7.2-win64.exe", "1.7.2"), ("ETReport_v2.0.1.exe", "2.0.1"),
+    ("release-1.10.0", "1.10.0"),
+])
+def test_parse_version_reads_tags_and_file_names(text, want):
+    assert str(checker.parse_version(text)) == want
+
+
+def test_parse_version_ignores_bare_numbers():
+    assert checker.parse_version("ETReport-win64.exe") is None
+    assert checker.parse_version("") is None
+
+
+def test_pretend_version_is_for_comparison_and_labelled():
+    version.set_pretend("v1.0.0")
+    assert version.current() == "1.0.0" and version.is_pretend()
+    assert "시험" in version.label() and __version__ in version.label()
+    version.set_pretend(None)
+    assert version.current() == __version__
+    with pytest.raises(ValueError):
+        version.set_pretend("abc")
+
+
+# ── 로컬 소스 ─────────────────────────────────────────────
+def _release_dir(tmp_path, *names):
+    d = tmp_path / "release"
+    d.mkdir()
+    for n in names:
+        (d / n).write_bytes(EXE)
+    return d
+
+
+def test_local_source_finds_the_highest_version(tmp_path):
+    d = _release_dir(tmp_path, "ETReport-1.5.0-win64.exe",
+                     "ETReport-1.7.0-win64.exe", "readme.txt")
+    checker.set_source(str(d))
+    res = checker.check("1.6.0")
+    assert res.info and res.info.version == "1.7.0" and res.info.source == "local"
+    assert res.seen[0].startswith("v1.7.0")
+    assert checker.check("1.7.0").info is None
+    assert "최신" in checker.check("1.7.0").summary()
+
+
+def test_env_source_is_used_and_pretend_drives_comparison(tmp_path, monkeypatch):
+    d = _release_dir(tmp_path, f"ETReport-{__version__}-win64.exe")
+    monkeypatch.setenv(checker.SOURCE_ENV, str(d))
+    assert checker.check().info is None                  # 같은 버전 → 묻지 않는다
+    version.set_pretend("1.0.0")
+    assert checker.check().info.version == __version__
+
+
+def test_missing_source_folder_is_an_error_not_an_exception(tmp_path):
+    checker.set_source(str(tmp_path / "nope"))
+    res = checker.check("1.0.0")
+    assert res.info is None and "없습니다" in res.error
+
+
+def test_local_download_is_copied_and_verified(tmp_path):
+    d = _release_dir(tmp_path, "ETReport-2.0.0-win64.exe")
+    checker.set_source(str(d))
+    info = checker.check("1.0.0").info
+    dest = tmp_path / "got.exe"
+    seen = []
+    checker.download(info, dest, lambda a, b: seen.append((a, b)))
+    assert dest.read_bytes() == EXE and seen[-1] == (len(EXE), len(EXE))
+
+
+def test_verify_rejects_html_instead_of_exe(tmp_path):
+    p = tmp_path / "x.exe"
+    p.write_bytes(b"<!DOCTYPE html><html>login</html>")
+    info = checker.UpdateInfo("2.0.0", "v2.0.0", "", "x.exe", "", 0)
+    with pytest.raises(checker.DownloadError, match="HTML"):
+        checker.verify(p, info)
+    p.write_bytes(b"version https://git-lfs.github.com/spec/v1\n")
+    with pytest.raises(checker.DownloadError, match="LFS"):
+        checker.verify(p, info)
+
+
+# ── GitHub (가짜) ─────────────────────────────────────────
+class _Resp:
+    def __init__(self, data=None, status=200, body=b""):
+        self._data, self.status_code, self._body = data, status, body
+        self.headers = {"Content-Length": str(len(body))} if body else {}
+
+    def json(self):
+        return self._data
+
+    def raise_for_status(self):
+        if self.status_code >= 400:
+            raise requests.HTTPError(response=self)
+
+    def iter_content(self, chunk_size):
+        yield self._body
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+
+def _rel(tag, name, draft=False):
+    return {"tag_name": tag, "draft": draft, "body": f"notes {tag}",
+            "assets": [{"name": name, "size": len(EXE),
+                        "url": f"https://api/assets/{tag}",
+                        "browser_download_url": f"https://web/{name}"}]}
+
+
+@pytest.fixture
+def fake_gh(monkeypatch):
+    calls = []
+    routes = {}
+
+    def get(url, headers=None, **kw):
+        calls.append((url, dict(headers or {})))
+        for key, resp in routes.items():
+            if url.endswith(key):
+                return resp() if callable(resp) else resp
+        return _Resp(status=404)
+
+    monkeypatch.setattr(checker.requests, "get", get)
+    checker.set_source("https://ghe.example/api/v3")
+    return routes, calls
+
+
+def test_highest_release_wins_and_drafts_are_skipped(fake_gh):
+    routes, _ = fake_gh
+    routes["/releases"] = _Resp([
+        _rel("v1.6.1", "ETReport-1.6.1-win64.exe"),          # 가장 최근에 만든 것
+        _rel("ETReport-1.7.0", "ETReport-1.7.0-win64.exe"),  # 태그 표기가 달라도
+        _rel("v9.0.0", "ETReport-9.0.0-win64.exe", draft=True),
+    ])
+    res = checker.check("1.6.0")
+    assert res.info.version == "1.7.0" and res.info.source == "release"
+
+
+def test_release_download_uses_the_api_url_with_octet_stream(fake_gh, tmp_path):
+    """private 저장소에서는 browser_download_url이 로그인 페이지를 준다."""
+    routes, calls = fake_gh
+    routes["/releases"] = _Resp([_rel("v1.7.0", "ETReport-1.7.0-win64.exe")])
+    routes["/assets/v1.7.0"] = lambda: _Resp(body=EXE)
+    info = checker.check("1.6.0").info
+    checker.download(info, tmp_path / "n.exe")
+    url, headers = calls[-1]
+    assert url == "https://api/assets/v1.7.0"
+    assert headers["Accept"] == "application/octet-stream"
+    assert (tmp_path / "n.exe").read_bytes() == EXE
+
+
+def test_download_falls_back_when_api_returns_html(fake_gh, tmp_path):
+    routes, _ = fake_gh
+    routes["/releases"] = _Resp([_rel("v1.7.0", "ETReport-1.7.0-win64.exe")])
+    routes["/assets/v1.7.0"] = lambda: _Resp(body=b"<html>" + b"x" * 58)
+    routes["/ETReport-1.7.0-win64.exe"] = lambda: _Resp(body=EXE)
+    info = checker.check("1.6.0").info
+    checker.download(info, tmp_path / "n.exe")
+    assert (tmp_path / "n.exe").read_bytes() == EXE
+
+
+def test_repo_files_are_used_when_there_are_no_releases(fake_gh):
+    routes, _ = fake_gh
+    routes["/releases"] = _Resp([])
+    routes["/contents/release"] = _Resp([
+        {"type": "file", "name": "ETReport-1.8.0-win64.exe", "path": "release/x",
+         "size": 2, "url": "https://api/c", "download_url": "https://raw/c"},
+        {"type": "file", "name": "ETReport.exe", "size": 2},     # 버전 없음 → 무시
+    ])
+    res = checker.check("1.6.0")
+    assert res.info.version == "1.8.0" and res.info.source == "repo"
+    assert "저장소 파일" in res.where
+
+
+def test_http_errors_become_readable_reasons(fake_gh):
+    routes, _ = fake_gh
+    routes["/releases"] = _Resp(status=401)
+    res = checker.check("1.6.0")
+    assert res.info is None and "401" in res.error and "토큰" in res.error
+    assert "실패" in res.summary()
+
+
+# ── 명령줄 ────────────────────────────────────────────────
+def test_check_update_cli_exit_codes(tmp_path, appdata):
+    from etreport import app
+    d = _release_dir(tmp_path, f"ETReport-{__version__}-win64.exe")
+    base = ["--check-update", "--update-source", str(d)]
+    assert app.main([*base, "--as-version", "1.0.0"]) == 10
+    version.set_pretend(None)
+    assert app.main(base) == 0
+    assert app.main(["--check-update", "--update-source",
+                     str(tmp_path / "nope")]) == 1
+    assert app.main(["--check-update", "--as-version", "x.y"]) == 2
+
+
+def test_release_notes_take_only_this_versions_section():
+    sys.path.insert(0, str(ROOT / "build"))
+    try:
+        import build_release
+    finally:
+        sys.path.pop(0)
+    notes = build_release.release_notes("1.6.0")
+    assert "Excel 캐시 계층" in notes and "## " not in notes
+    assert build_release.release_notes("0.0.0") == "ETReport v0.0.0"
