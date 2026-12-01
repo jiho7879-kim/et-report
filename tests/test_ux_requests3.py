@@ -352,44 +352,22 @@ def test_save_wide_honors_out_dir(appdata, tmp_path):
     assert (out / "et_data.csv").exists()
 
 
-def test_save_wide_skips_sbdf_without_library(appdata, tmp_path, monkeypatch):
-    """★ SBDF 라이브러리가 없으면 경고만 남기고 건너뛴다 — 실패하지 않는다."""
+def test_save_wide_writes_sbdf_without_library(appdata, tmp_path):
+    """★ SBDF는 spotfire 라이브러리 없이도 저장된다(직접 흘려 쓴다)."""
     from types import SimpleNamespace
 
     from etreport.data import exporting
-    monkeypatch.setattr(exporting, "import_sbdf", lambda: None)
-    msgs = []
-    saved = exporting.save_wide(SimpleNamespace(
-        db_path=str(_make_db(tmp_path)), out_dir="",
-        save_csv=False, save_sbdf=True),
-        on_log=msgs.append)
-    assert saved == []
-    assert any("건너뜀" in m for m in msgs)
-
-
-def test_save_wide_writes_sbdf_via_library(appdata, tmp_path, monkeypatch):
-    """★ import_sbdf가 주는 모듈로 export_data를 부른다 (pandas 프레임 경유)."""
-    from types import SimpleNamespace
-
-    from etreport.data import exporting
-
-    class FakeSBDF:
-        def __init__(self) -> None:
-            self.calls = []
-
-        def export_data(self, df, path) -> None:
-            self.calls.append((df, path))
-
-    fake = FakeSBDF()
-    monkeypatch.setattr(exporting, "import_sbdf", lambda: fake)
     db = _make_db(tmp_path)
     saved = exporting.save_wide(SimpleNamespace(
         db_path=str(db), out_dir="", save_csv=False, save_sbdf=True))
-    assert saved == [str(tmp_path / "et_data.sbdf")]
-    assert len(fake.calls) == 1
-    (df, path) = fake.calls[0]
-    assert df.shape == (5000, 1)
-    assert path == str(tmp_path / "et_data.sbdf")
+    out = tmp_path / "et_data.sbdf"
+    assert saved == [str(out)]
+    assert out.read_bytes()[:5] == b"\xdf\x5b\x01\x01\x00"   # SBDF 1.0 머리
+    try:
+        import spotfire.sbdf as sbdf
+    except ImportError:
+        return
+    assert sbdf.import_data(str(out)).shape == (5000, 1)
 
 
 # ── 5. fab tracking 결과가 살아남는다 ────────────────────────
