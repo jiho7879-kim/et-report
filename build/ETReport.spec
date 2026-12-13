@@ -64,6 +64,9 @@ for rel in ("assets/manual", "assets/fonts"):
 stamp = PKG / "assets" / "build_info.json"      # build_release.py가 굽는다
 if stamp.exists():
     datas.append((str(stamp), "etreport/assets"))
+token = PKG / "assets" / "gh_token.txt"         # 업데이트 확인 토큰(build_release.py, 커밋 안 함)
+if token.exists():
+    datas.append((str(token), "etreport/assets"))
 datas += SITE_DATAS
 
 binaries: list[tuple[str, str]] = list(SITE_BINARIES)

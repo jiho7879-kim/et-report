@@ -4,6 +4,7 @@ GitHub는 가짜 `requests.get`으로, 로컬 소스는 tmp 폴더로 대신한�
 """
 from __future__ import annotations
 
+import re
 import sys
 import tomllib
 from pathlib import Path
@@ -117,9 +118,10 @@ def test_verify_rejects_html_instead_of_exe(tmp_path):
 
 # ── GitHub (가짜) ─────────────────────────────────────────
 class _Resp:
-    def __init__(self, data=None, status=200, body=b""):
+    def __init__(self, data=None, status=200, body=b"", headers=None):
         self._data, self.status_code, self._body = data, status, body
         self.headers = {"Content-Length": str(len(body))} if body else {}
+        self.headers.update(headers or {})
 
     def json(self):
         return self._data
@@ -215,6 +217,62 @@ def test_http_errors_become_readable_reasons(fake_gh):
     res = checker.check("1.6.0")
     assert res.info is None and "401" in res.error and "토큰" in res.error
     assert "실패" in res.summary()
+
+
+# ── 로그인 없이 확인(토큰·리다이렉트) ─────────────────────
+def test_sso_redirect_is_reported_not_followed(fake_gh, monkeypatch):
+    """다른 호스트(로그인)로 보내면 따라가지 않고 그렇게 말한다 — 예전에는 토큰을
+    떼고 따라가 로그인 HTML을 받아 '응답 해석 실패'로만 보였다."""
+    routes, calls = fake_gh
+    monkeypatch.setattr(checker, "TOKEN", "t0ken-abcd")
+    routes["/releases"] = _Resp(status=302,
+                                headers={"Location": "https://sso.example/login"})
+    res = checker.check("1.6.0")
+    assert res.info is None and "로그인" in res.error and "sso.example" in res.error
+    assert len(calls) == 1
+    assert any("…abcd" in t for t in res.trace)          # 어떤 토큰을 썼는지 보인다
+
+
+def test_html_200_is_a_login_page_error(fake_gh):
+    routes, _ = fake_gh
+    routes["/releases"] = _Resp(data=None, headers={"Content-Type": "text/html"})
+    res = checker.check("1.6.0")
+    assert "로그인" in res.error
+
+
+def test_same_host_api_redirect_is_followed(fake_gh):
+    routes, _ = fake_gh
+    routes["PA3_SRAM/releases"] = _Resp(
+        status=301, headers={"Location": "https://ghe.example/api/v3/repositories/7/releases"})
+    routes["/repositories/7/releases"] = _Resp([_rel("v1.7.0", "ETReport-1.7.0-win64.exe")])
+    assert checker.check("1.6.0").info.version == "1.7.0"
+
+
+def test_rejected_token_retries_anonymously(fake_gh, monkeypatch):
+    routes, calls = fake_gh
+    monkeypatch.setattr(checker, "TOKEN", "expired-token")
+    answers = iter([_Resp(status=401),
+                    _Resp([_rel("v1.7.0", "ETReport-1.7.0-win64.exe")])])
+    routes["/releases"] = lambda: next(answers)
+    res = checker.check("1.6.0")
+    assert res.info.version == "1.7.0"
+    assert "Authorization" in calls[0][1] and "Authorization" not in calls[1][1]
+
+
+def test_token_is_read_from_env_then_appdata_file(tmp_path, monkeypatch):
+    from etreport import paths
+    monkeypatch.setattr(paths, "appdata_dir", lambda: tmp_path)
+    monkeypatch.delenv(checker.TOKEN_ENV, raising=False)
+    (tmp_path / checker.TOKEN_FILE).write_text(" file-token \n", encoding="utf-8")
+    tok, where = checker._load_token()
+    assert tok == "file-token" and "APPDATA" in where
+    monkeypatch.setenv(checker.TOKEN_ENV, "env-token")
+    assert checker._load_token()[0] == "env-token"
+
+
+def test_no_token_is_committed_in_source():
+    src = Path(checker.__file__).read_text(encoding="utf-8")
+    assert not re.search(r"gh[pousr]_[A-Za-z0-9]{20,}", src)
 
 
 # ── 명령줄 ────────────────────────────────────────────────

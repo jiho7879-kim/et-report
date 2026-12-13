@@ -41,6 +41,10 @@ SPEC = ROOT / "build" / "ETReport.spec"
 WORK = ROOT / "build" / "pyi"                 # PyInstaller 작업 폴더 (기본값은 ./build)
 DIST = ROOT / "dist"
 STAMP = ROOT / "src" / "etreport" / "assets" / "build_info.json"
+#: 업데이트 확인용 읽기 전용 토큰 — 커밋하지 않는다(.gitignore). 원본은 환경변수
+#: ETREPORT_GH_TOKEN 또는 build/gh_token.txt, 번들로 가는 사본은 assets/gh_token.txt.
+TOKEN_SRC = ROOT / "build" / "gh_token.txt"
+TOKEN_OUT = ROOT / "src" / "etreport" / "assets" / "gh_token.txt"
 
 EXE_OUT = DIST / f"{APP}-{__version__}-win64.exe"
 DIR_OUT = DIST / APP
@@ -71,6 +75,21 @@ def write_stamp(mode: str) -> None:
         "mode": mode,
     }, ensure_ascii=False, indent=2), encoding="utf-8")
     print(f"[build] 스탬프 {STAMP.name}: {STAMP.read_text(encoding='utf-8')}")
+
+
+def write_token() -> None:
+    """업데이트 확인 토큰을 번들 자리에 굽는다. 없으면 크게 경고만 한다."""
+    tok = (os.environ.get("ETREPORT_GH_TOKEN") or "").strip()
+    if not tok and TOKEN_SRC.is_file():
+        tok = TOKEN_SRC.read_text(encoding="utf-8").strip()
+    if tok:
+        TOKEN_OUT.parent.mkdir(parents=True, exist_ok=True)
+        TOKEN_OUT.write_text(tok, encoding="utf-8")
+        print(f"[build] 업데이트 토큰을 번들에 싣는다(…{tok[-4:]})")
+    else:
+        TOKEN_OUT.unlink(missing_ok=True)
+        print("[build] 경고: 업데이트 토큰이 없습니다 — build/gh_token.txt 또는 "
+              "ETREPORT_GH_TOKEN. 사내 저장소가 익명 접근을 막으면 업데이트 확인이 실패합니다.")
 
 
 def build(onedir: bool, clean: bool) -> Path:
@@ -157,6 +176,7 @@ if __name__ == "__main__":
 
     shutil.rmtree(DIST, ignore_errors=True)
     write_stamp("onedir" if a.onedir else "onefile")
+    write_token()
     out = build(a.onedir, a.clean)
     if a.onedir:
         make_zip()
