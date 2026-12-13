@@ -81,8 +81,10 @@ def test_update_checker_points_at_the_internal_repo():
     """사내 GHE·저장소·사설 CA 설정. (§13)"""
     assert checker.API_BASE == "https://github.samsungds.net/api/v3"
     assert (checker.OWNER, checker.REPO) == ("jiho7879-kim", "PA3_SRAM")
-    assert checker.TOKEN and checker.CA_BUNDLE is False
-    assert "Bearer" in checker._headers()["Authorization"]
+    assert checker.CA_BUNDLE is False
+    # 토큰은 소스에 없다(공개 저장소) — 있으면 `token` 형식으로 붙는다.
+    assert checker._headers(token="abc")["Authorization"] == "token abc"
+    assert "Authorization" not in checker._headers(token=False)
 
 
 # ── §11 추출 원본 재사용 ───────────────────────────────────────────

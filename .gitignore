@@ -22,6 +22,10 @@ build/bdist.*/
 build/site_extras.py
 # 빌드할 때 굽는 스탬프
 src/etreport/assets/build_info.json
+# 업데이트 확인 토큰 — 이 저장소는 공개라 절대 커밋 금지
+build/gh_token.txt
+src/etreport/assets/gh_token.txt
+gh_token.txt
 dist/
 *.zip
 *.pptx

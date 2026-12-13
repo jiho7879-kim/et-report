@@ -32,7 +32,7 @@ import re
 import shutil
 from dataclasses import dataclass, field
 from pathlib import Path
-from urllib.parse import quote
+from urllib.parse import quote, urljoin, urlparse
 
 import requests
 from packaging.version import InvalidVersion, Version
@@ -44,10 +44,10 @@ log = logging.getLogger(__name__)
 API_BASE = os.environ.get("ETREPORT_GH_API", "https://github.samsungds.net/api/v3")
 OWNER = os.environ.get("ETREPORT_GH_OWNER", "jiho7879-kim")
 REPO = os.environ.get("ETREPORT_GH_REPO", "PA3_SRAM")
-# 사내 저장소가 private이면 read 권한만 있는 토큰을 넣는다(없으면 None).
-# 토큰을 돌릴 때는 소스를 고치지 말고 ETREPORT_GH_TOKEN 환경변수로 덮는다.
-TOKEN: str | None = os.environ.get(
-    "ETREPORT_GH_TOKEN") or "ghp_Ol42dmopANx8lSjU60XYoqCFCYKRyv4JYe4A"
+# 토큰 — **소스에 적지 않는다**(이 저장소는 공개라 커밋한 토큰은 누구나 읽는다).
+# 찾는 순서는 `_load_token()` 참고: 환경변수 → %APPDATA% 파일 → 빌드 때 구운 파일.
+TOKEN_ENV = "ETREPORT_GH_TOKEN"
+TOKEN_FILE = "gh_token.txt"
 # 사내 CA 인증서 경로. 사내 GHE는 사설 CA라 requests 기본 번들로는 검증이 깨진다.
 CA_BUNDLE: str | bool = False
 TIMEOUT = 10  # 초 — 실패해도 앱 시작을 막지 않도록 짧게
@@ -65,6 +65,44 @@ if CA_BUNDLE is False:
         urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
     except Exception:                        # noqa: BLE001 — 경고 끄기는 선택
         pass
+
+
+def _load_token() -> tuple[str | None, str]:
+    """(토큰, 어디서 읽었나). 없으면 (None, "없음").
+
+    1. 환경변수 `ETREPORT_GH_TOKEN` — 토큰을 돌리거나 시험할 때
+    2. `%APPDATA%\\ETReport\\gh_token.txt` — PC 한 대만 다른 토큰을 쓸 때
+    3. 번들의 `assets/gh_token.txt` — `build_release.py`가 빌드 때 굽는다(커밋 안 함)
+    """
+    if tok := (os.environ.get(TOKEN_ENV) or "").strip():
+        return tok, f"환경변수 {TOKEN_ENV}"
+    files: list[tuple[Path, str]] = []
+    try:
+        from etreport import paths
+        files.append((paths.appdata_dir() / TOKEN_FILE, "%APPDATA% 파일"))
+    except Exception:                        # noqa: BLE001 — 경로를 못 구하면 다음 후보
+        pass
+    try:
+        from etreport import resources
+        if (p := resources.find(f"assets/{TOKEN_FILE}")) is not None:
+            files.append((p, "빌드에 구운 파일"))
+    except Exception:                        # noqa: BLE001
+        pass
+    for path, label in files:
+        try:
+            tok = path.read_text(encoding="utf-8").strip()
+        except OSError:
+            continue
+        if tok:
+            return tok, f"{label} ({path})"
+    return None, "없음"
+
+
+TOKEN, TOKEN_SOURCE = _load_token()
+
+
+def _masked(tok: str | None) -> str:
+    return f"…{tok[-4:]}" if tok and len(tok) > 8 else ("있음" if tok else "없음")
 
 
 @dataclass(frozen=True)
@@ -111,10 +149,17 @@ class CheckResult:
         return f"최신 버전입니다 (현재 v{self.current}, 올라온 최신 v{self.latest})"
 
 
-def _headers(accept: str = "application/vnd.github+json") -> dict[str, str]:
+def _headers(accept: str = "application/vnd.github+json",
+             token: str | bool | None = True) -> dict[str, str]:
+    """요청 머리글. `token=False`면 토큰 없이(익명).
+
+    `Authorization: token …` 형식을 쓴다 — `Bearer`는 GHE 버전에 따라 받지 않는
+    곳이 있고, 받지 않으면 오류 없이 **익명 요청**으로 처리된다.
+    """
     h = {"Accept": accept}
-    if TOKEN:
-        h["Authorization"] = f"Bearer {TOKEN}"
+    tok = TOKEN if token is True else (token or None)
+    if tok:
+        h["Authorization"] = f"token {tok}"
     return h
 
 
@@ -177,17 +222,47 @@ def _newer(found: list[tuple[Version, UpdateInfo]], res: CheckResult) -> CheckRe
 
 
 # ── 소스 1·2: GitHub ──────────────────────────────────────────────
-def _get(url: str, **kw):
-    return requests.get(url, headers=_headers(), timeout=TIMEOUT, verify=CA_BUNDLE, **kw)
+class LoginRedirect(Exception):
+    """API가 JSON 대신 로그인(SSO) 페이지로 돌려보냈다."""
+
+
+def _get(url: str, token: str | bool | None = True, **kw):
+    # 리다이렉트를 자동으로 따라가지 않는다 — 다른 호스트(SSO 로그인)로 가면 requests가
+    # 토큰을 떼고 따라가 로그인 HTML을 200으로 받아, "로그인해야 된다"가 "응답 해석
+    # 실패"로만 보였다. 같은 호스트의 API 이동(저장소 개명 등)만 따라간다.
+    for _ in range(4):
+        r = requests.get(url, headers=_headers(token=token), timeout=TIMEOUT,
+                         verify=CA_BUNDLE, allow_redirects=False, **kw)
+        if not (300 <= r.status_code < 400):
+            return r
+        loc = urljoin(url, r.headers.get("Location", ""))
+        if urlparse(loc).hostname != urlparse(url).hostname or "/api/" not in loc:
+            raise LoginRedirect(f"HTTP {r.status_code} → {loc}")
+        url, kw = loc, {k: v for k, v in kw.items() if k != "params"}
+    return r
+
+
+def _get_json(url: str, res: CheckResult, **kw):
+    """GET → JSON. 거부·로그인 페이지는 사람이 읽을 수 있는 이유로 바꿔 던진다."""
+    r = _get(url, **kw)
+    res.note(f"  → HTTP {r.status_code}")
+    if r.status_code == 401 and TOKEN:
+        # 토큰이 만료·폐기됐어도 저장소가 익명으로 보이면 확인은 된다.
+        res.note("  토큰이 거부됨(401) → 토큰 없이 다시 시도")
+        r = _get(url, token=False, **kw)
+        res.note(f"  → HTTP {r.status_code} (토큰 없이)")
+    r.raise_for_status()
+    ctype = str(r.headers.get("Content-Type", ""))
+    if ctype and "json" not in ctype.lower():
+        raise LoginRedirect(f"JSON이 아니라 {ctype.split(';')[0]}을 받음(로그인 페이지로 보임)")
+    return r, r.json()
 
 
 def _from_releases(api: str, res: CheckResult) -> list[tuple[Version, UpdateInfo]]:
     url = f"{api}/repos/{OWNER}/{REPO}/releases"
-    res.note(f"GET {url}  (토큰 {'있음' if TOKEN else '없음'})")
-    r = _get(url, params={"per_page": 50})
-    res.note(f"  → HTTP {r.status_code}")
-    r.raise_for_status()
-    rels = r.json() or []
+    res.note(f"GET {url}")
+    _, rels = _get_json(url, res, params={"per_page": 50})
+    rels = rels or []
     res.note(f"  릴리스 {len(rels)}개")
     out = []
     for rel in rels:
@@ -223,12 +298,13 @@ def _from_repo(api: str, res: CheckResult) -> list[tuple[Version, UpdateInfo]]:
     out = []
     for sub in REPO_PATHS:
         url = f"{api}/repos/{OWNER}/{REPO}/contents/{quote(sub)}".rstrip("/")
-        r = _get(url)
-        res.note(f"GET {url}  → HTTP {r.status_code}")
-        if r.status_code == 404:
-            continue
-        r.raise_for_status()
-        items = r.json()
+        res.note(f"GET {url}")
+        try:
+            _, items = _get_json(url, res)
+        except requests.HTTPError as e:
+            if e.response is not None and e.response.status_code == 404:
+                continue
+            raise
         if not isinstance(items, list):
             continue
         for it in items:
@@ -314,18 +390,26 @@ def check(current: str | None = None) -> CheckResult:
             return _newer(_from_folder(folder, res), res)
         api = src.rstrip("/")
         res.where = f"{api} · {OWNER}/{REPO}"
+        res.note(f"토큰 {_masked(TOKEN)}  ({TOKEN_SOURCE})")
+        proxy = requests.utils.get_environ_proxies(api).get(urlparse(api).scheme)
+        res.note(f"프록시 {proxy or '없음(직접 연결)'}")
         found = _from_releases(api, res)
         if not found:
             res.note("쓸 수 있는 릴리스가 없어 저장소 폴더의 exe를 찾는다")
             found = _from_repo(api, res)
             res.where += " (Releases 없음 → 저장소 파일)"
         return _newer(found, res)
+    except LoginRedirect as e:
+        res.error = (f"로그인 페이지로 돌려보냄 — {e}. "
+                     + ("토큰이 받아들여지지 않았습니다(만료·폐기·SSO 미승인 확인)"
+                        if TOKEN else "토큰이 없어 익명으로 물었습니다(gh_token.txt 확인)"))
     except requests.HTTPError as e:
         code = e.response.status_code if e.response is not None else "?"
+        no_tok = "" if TOKEN else " — 토큰이 없습니다(gh_token.txt 확인)"
         hint = {401: "토큰이 만료됐거나 틀렸습니다",
                 403: "토큰 권한이 없거나 요청 한도를 넘었습니다",
                 404: "저장소를 찾지 못했습니다(이름·권한 확인)"}.get(code, "")
-        res.error = f"HTTP {code} {hint}".strip()
+        res.error = (f"HTTP {code} {hint}".strip() + no_tok)
     except requests.RequestException as e:
         res.error = f"연결 실패: {e.__class__.__name__}: {e}"
     except (json.JSONDecodeError, ValueError, TypeError, KeyError, OSError) as e:
