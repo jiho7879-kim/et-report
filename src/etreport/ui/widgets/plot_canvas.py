@@ -4,9 +4,15 @@
 한다. 렌더러를 하나로 합치면 그 문제가 원천적으로 사라진다 — 대가는
 줌·팬 같은 실시간 상호작용인데, 축 범위를 규칙으로 고정하기로 했으므로
 잃는 게 거의 없다. 필요한 상호작용(점 클릭 제외)은 여기서 직접 처리한다.
+
+**점 선택과 drill-down**(2026-12-16 요청): 클릭 제외(`on_pick`)가 꺼져 있으면
+클릭·드래그가 점을 **고른다**(제외하지 않는다). 고른 점은 테두리 고리로
+표시하고, 오른쪽 클릭 메뉴에서 그 점들만으로 다른 plot을 그리거나(서브 창)
+wafer map을 연다(`ui/widgets/drilldown.py`). 선택은 캔버스마다 따로 갖는다.
 """
 from __future__ import annotations
 
+import contextlib
 import logging
 from collections.abc import Callable
 
@@ -15,7 +21,8 @@ import polars as pl
 from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg
 from matplotlib.figure import Figure
 from PySide6.QtCore import QPoint, QTimer
-from PySide6.QtWidgets import QSizePolicy, QToolTip
+from PySide6.QtGui import QCursor
+from PySide6.QtWidgets import QMenu, QSizePolicy, QToolTip
 
 from etreport.model.specs import GroupStyle, PlotSpec
 from etreport.model.state import AppState
@@ -27,6 +34,10 @@ log = logging.getLogger(__name__)
 HOVER_MS = 1000
 
 _ALL = GroupStyle(gid="", name="전체", color="#0071e3", symbol="o", size=6)
+
+#: 고른 점 표시 — 그룹 색(Okabe-Ito 8색)·규격 빨강과 겹치지 않는 자홍
+SELECT_COLOR = "#E6007E"
+SELECT_GID = "etreport.selection"
 
 
 class PlotCanvas(FigureCanvasQTAgg):
@@ -41,6 +52,15 @@ class PlotCanvas(FigureCanvasQTAgg):
         # 탐색 탭의 [클릭 → 복원] 모드에서만 켠다(찍을 자리가 보여야 하므로).
         self.show_hidden = False
         self._press: tuple[float, float] | None = None
+        # 누른 버튼이 무엇을 할지 — "pick"(제외/복원) | "select"(고르기)
+        self._press_mode: str | None = None
+        # 클릭 제외가 꺼져 있을 때 클릭·드래그로 점을 고를지. 고른 점은
+        # 오른쪽 클릭 메뉴의 drill-down 대상이 된다.
+        self.selectable = True
+        self.selected: set[str] = set()
+        # 오른쪽 클릭 메뉴(drill-down)를 띄울지 — 서브 창 안의 캔버스도 켠다
+        self.drilldown = True
+        self._sel_artists: list = []
         self._series_key: tuple | None = None
         # 히트테스트용 원본 좌표. **픽셀로 미리 변환해 두지 않는다** —
         # 슬롯 캔버스는 그린 뒤 레이아웃에서 크기가 바뀌므로 미리 캐시하면
@@ -140,6 +160,9 @@ class PlotCanvas(FigureCanvasQTAgg):
                             fig=self.figure,      # 캔버스 figure에 직접
                             lot_split=lot_split)
         self._collect_points(spec)
+        self._sel_artists = []            # figure.clear()가 이미 지웠다
+        if self.selected:
+            self._draw_selection()
         self.draw_idle()
 
     def resizeEvent(self, event) -> None:
@@ -246,13 +269,33 @@ class PlotCanvas(FigureCanvasQTAgg):
             for k in keys:
                 self.on_pick(k)
 
-    # ── 클릭·드래그 → 제외/복원 ──────────────────────────────
+    # ── 클릭·드래그 → 제외/복원 또는 고르기 ─────────────────
     def _on_press(self, ev) -> None:
-        self._press = None
+        self._press = self._press_mode = None
         self._hover_timer.stop()
-        if self.on_pick is None or ev.x is None or not self._series:
+        if ev.x is None:
             return
-        if getattr(ev, "button", 1) not in (1, None):
+        button = getattr(ev, "button", 1)
+        if button == 3:
+            if self.drilldown:
+                # 메뉴는 다음 차례에 띄운다 — 누른 이벤트 안에서 모달 메뉴를
+                # 돌리면 matplotlib이 버튼을 뗀 것을 못 보고 끌기 상태로 남는다
+                at = (ev.x, ev.y)
+                QTimer.singleShot(0, lambda: self._show_menu(at))
+            return
+        if button not in (1, None):
+            return
+        if self.on_pick is not None:
+            if not self._series:
+                return
+            self._press_mode = "pick"
+        elif self.selectable and self.spec is not None:
+            # 고르기는 누를 때 처음 좌표를 모은다(그릴 때 모으지 않는 비용 규약)
+            self._collect_points(self.spec, force=True)
+            if not self._series:
+                return
+            self._press_mode = "select"
+        else:
             return
         self._press = (ev.x, ev.y)
 
@@ -272,11 +315,23 @@ class PlotCanvas(FigureCanvasQTAgg):
 
     def _on_release(self, ev) -> None:
         press, self._press = self._press, None
+        mode, self._press_mode = self._press_mode, None
         if press is None:
             return
         self.drawRectangle(None)
-        if ev.x is None or max(abs(ev.x - press[0]), abs(ev.y - press[1])) < 5:
-            self._click(ev)               # 거의 안 움직였으면 클릭이다
+        moved = (ev.x is not None
+                 and max(abs(ev.x - press[0]), abs(ev.y - press[1])) >= 5)
+        if mode == "select":
+            add = _adds(ev)
+            if not moved:                 # 거의 안 움직였으면 클릭이다
+                hit = (self._nearest(ev.x, ev.y) if ev.x is not None else None)
+                keys = [] if hit is None else _as_keys(hit[0])
+            else:
+                keys = self._keys_in(press, (ev.x, ev.y))
+            self.set_selection(keys, add=add)
+            return
+        if not moved:
+            self._click(ev)
             return
         keys = self._keys_in(press, (ev.x, ev.y))
         # 현장 재현용 — 드래그가 "안 먹을" 때 무엇을 봤는지 로그에 남긴다
@@ -285,6 +340,107 @@ class PlotCanvas(FigureCanvasQTAgg):
                  [len(xs) for xs, _y, _k in self._series], len(keys))
         if keys:
             self._emit(keys)
+
+    # ── 고른 점 ──────────────────────────────────────────────
+    def set_selection(self, keys, add: bool = False) -> None:
+        """고른 점을 바꾸고 고리를 다시 그린다. `add`면 지금 선택에 더한다.
+
+        빈 자리를 (Shift·Ctrl 없이) 누르면 선택이 풀린다.
+        """
+        keys = list(keys or [])
+        self.selected = (self.selected | set(keys)) if add else set(keys)
+        self._draw_selection()
+        self.draw_idle()
+
+    def clear_selection(self) -> None:
+        self.set_selection([])
+
+    def _draw_selection(self) -> None:
+        """고른 점 위에 빈 고리를 덧그린다 — 그림(렌더러)은 손대지 않는다.
+
+        렌더러를 다시 돌리지 않으므로 슬롯 6개를 다시 그리지 않는다. 축 범위는
+        그대로 둔다(덧그린 점 때문에 자동 범위가 움직이면 안 된다).
+        """
+        for art in self._sel_artists:
+            with contextlib.suppress(ValueError, NotImplementedError):
+                art.remove()
+        self._sel_artists = []
+        if not self.selected or not self.figure.axes or self.spec is None:
+            return
+        self._collect_points(self.spec, force=True)
+        ax = self.figure.axes[0]
+        lims = ax.get_xlim(), ax.get_ylim()
+        sel = self.selected
+        size = 7.0 if self.mini else 10.0
+        for xs, ys, keys in self._series:
+            mask = np.fromiter(
+                ((any(k in sel for k in key) if isinstance(key, list)
+                  else key in sel) for key in keys),
+                dtype=bool, count=len(keys))
+            if not mask.any():
+                continue
+            (line,) = ax.plot(xs[mask], ys[mask], linestyle="none", marker="o",
+                              markersize=size, markerfacecolor="none",
+                              markeredgecolor=SELECT_COLOR,
+                              markeredgewidth=1.6, zorder=60)
+            line.set_gid(SELECT_GID)
+            self._sel_artists.append(line)
+        ax.set_xlim(*lims[0])
+        ax.set_ylim(*lims[1])
+
+    # ── 오른쪽 클릭 → drill-down ─────────────────────────────
+    def drill_keys(self, at: tuple[float, float] | None = None) -> list[str]:
+        """drill-down 대상 — 고른 점, 없으면 오른쪽 클릭한 자리의 점.
+
+        자리의 점을 쓰면 그 점을 선택으로도 표시한다(무엇을 보는지 보이게).
+        """
+        if self.selected:
+            return sorted(self.selected)
+        if at is None or self.spec is None:
+            return []
+        self._collect_points(self.spec, force=True)
+        hit = self._nearest(*at)
+        if hit is None:
+            return []
+        keys = _as_keys(hit[0])
+        self.set_selection(keys)
+        return keys
+
+    def build_menu(self, at: tuple[float, float] | None = None) -> QMenu:
+        """오른쪽 클릭 메뉴. 띄우는 일(`exec`)과 나눠 두어 테스트가 항목을 본다."""
+        from etreport.ui.widgets import drilldown
+        keys = self.drill_keys(at)
+        menu = QMenu(self)
+        scatter = self.spec is not None and self.spec.type == "scatter"
+        if keys:
+            head = menu.addAction(f"고른 점 {len(keys):,}개")
+        elif scatter:
+            head = menu.addAction("점을 클릭하거나 네모로 끌어 고르세요")
+        else:
+            head = menu.addAction("점 고르기는 산점도에서만 됩니다")
+        head.setEnabled(False)
+        menu.addSeparator()
+        act = menu.addAction("고른 점으로 다른 plot 그리기…")
+        act.setEnabled(bool(keys))
+        act.triggered.connect(
+            lambda: drilldown.open_plot_window(self.state, keys, self.spec,
+                                               self.window()))
+        act = menu.addAction("wafer map 보기…")
+        act.setEnabled(bool(keys))
+        act.triggered.connect(
+            lambda: drilldown.open_wafer_map(self.state, keys, self.window()))
+        menu.addSeparator()
+        act = menu.addAction("선택 해제")
+        act.setEnabled(bool(self.selected))
+        act.triggered.connect(self.clear_selection)
+        return menu
+
+    def _show_menu(self, at: tuple[float, float]) -> None:
+        try:
+            menu = self.build_menu(at)
+        except RuntimeError:              # 그 사이 캔버스가 파괴됐다
+            return
+        menu.exec(QCursor.pos())
 
     def _keys_in(self, a, b) -> list[str]:
         """드래그한 네모 안의 점 — 모서리 두 개만 역변환해 데이터 공간에서 고른다."""
@@ -404,3 +560,14 @@ class PlotCanvas(FigureCanvasQTAgg):
         self._hover_timer.stop()
         self._hover_at = None
         super().leaveEvent(event)
+
+
+def _as_keys(key) -> list[str]:
+    """측정점 key 하나 또는 wafer 집계 점의 key 목록 → 목록."""
+    return list(key) if isinstance(key, list) else [key]
+
+
+def _adds(ev) -> bool:
+    """Shift·Ctrl을 누른 채면 지금 선택에 더한다."""
+    k = (getattr(ev, "key", None) or "").lower()
+    return "shift" in k or "control" in k or "ctrl" in k

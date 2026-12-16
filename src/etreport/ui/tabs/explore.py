@@ -44,6 +44,10 @@ _CAT_HINT = ("X는 **나눌 기준**입니다 — lot+wafer · 그룹 · 온도 
              "Y는 item(쉼표로 여러 개)\n")
 
 
+#: [클릭 →] 콤보에서 '선택'의 자리 — 제외·복원 다음
+MODE_SELECT = 2
+
+
 class ExploreTab(StaleMixin, QWidget):
     stale_button_attr = "btn_draw"
     stale_label_attr = "lbl_info"
@@ -61,9 +65,11 @@ class ExploreTab(StaleMixin, QWidget):
         # 주소만 넘긴다: 버튼을 액션바에서 새로 만들면 dirty 표시가 두 벌이 된다.
         bar = QHBoxLayout()
         self.mode = QComboBox()
-        self.mode.addItems(["클릭 → 제외", "클릭 → 복원"])
+        self.mode.addItems(["클릭 → 제외", "클릭 → 복원", "클릭 → 선택"])
         self.mode.setToolTip("캔버스의 점을 클릭하거나 네모로 끌었을 때 무엇을 할지\n"
-                             "[복원]일 때만 지운 점이 회색 빈 심볼로 보입니다")
+                             "[복원]일 때만 지운 점이 회색 빈 심볼로 보입니다\n"
+                             "[선택]은 점을 고르기만 합니다(Shift·Ctrl로 더하기) —\n"
+                             "오른쪽 클릭 메뉴에서 고른 점으로 다른 plot·wafer map")
         on_combo(self.mode, self._mode_changed)
         bar.addWidget(self.mode)
         bar.addStretch(1)
@@ -422,8 +428,17 @@ class ExploreTab(StaleMixin, QWidget):
             self._sync_hint()
 
     def _mode_changed(self) -> None:
-        """[복원]일 때만 지운 점을 보인다 — 평소에는 흔적 없이 사라진다."""
-        self.canvas.show_hidden = self.mode.currentIndex() == 1
+        """[복원]일 때만 지운 점을 보인다 — 평소에는 흔적 없이 사라진다.
+
+        [선택]이면 클릭 제외를 떼어 캔버스가 점을 **고르게** 한다(drill-down).
+        """
+        i = self.mode.currentIndex()
+        self.canvas.show_hidden = i == 1
+        if i == MODE_SELECT:
+            self.canvas.on_pick = self.canvas.on_box = None
+        else:
+            self.canvas.on_pick, self.canvas.on_box = self._pick, self._pick_many
+            self.canvas.clear_selection()
         if self.canvas.spec is not None and not self._stale:
             self.canvas.draw_spec(self.canvas.spec)
 

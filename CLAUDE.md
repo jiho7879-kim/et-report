@@ -119,6 +119,7 @@ myenv/bin/ruff check --fix .                        # 안전한 것만 자동 �
 | `test_update.py` | 버전 원본 하나 · 태그/파일 이름 버전 읽기 · 가장 높은 릴리스 · API 주소로 받기 · HTML/LFS 거부 · `--as-version`·`--update-source`·`--check-update` |
 | `test_regression_line.py` | **회귀선** — 로그 축은 log10 공간 맞춤·그룹별 켜고 끄기·R²/식·집계 점·산점도 전용·템플릿 `fit` 열 |
 | `test_legend_chips.py` | **wafer legend 칩 격자** — 9개 이상·전부 wafer 이름이면 lot별 5열 번호 · 행 우선 순서 · 블록 겹침·잘림 없음 · 그 밖엔 예전 legend |
+| `test_drilldown.py` | **점 고르기 · drill-down** — 제외가 꺼지면 클릭·드래그가 고른다(제외 안 함)·고리는 축 범위를 안 바꾼다·오른쪽 클릭 메뉴·서브 창은 고른 점만·wafer map key=die·좌상단 (1,1) |
 | `test_extract_skip_empty.py` | 빈 청크 건너뛰기 · 날짜 프로브(GEN) · 청크 폭(개발자 모드) |
 | `test_bigset.py` (slow) | 실측 규모 성능·정확성 회귀 (`-s`로 단계별 시간 출력) |
 
@@ -437,6 +438,21 @@ lot마다 `Legend` 하나(머리글 = lot, 글자 = 두 자리 번호, `CHIP_COL
 겹친다. `add_artist`가 거는 축 클립을 풀어야(`set_clip_on(False)`) tight_layout이
 legend 자리를 비운다. 그래도 정사각형 축 때문에 넘치면 `keep_legends_inside`가
 축 자리를 다시 잡는다(여백만 줄이면 축이 가운데로 밀려 왼쪽 축 이름이 잘린다).
+
+### 점 고르기와 drill-down (2026-12-16)
+
+클릭 제외(`PlotCanvas.on_pick`)가 **꺼져 있으면** 클릭·드래그가 점을 고른다 —
+리포트 구성은 [클릭·드래그로 점 제외]를 끈 상태, 탐색은 [클릭 → 선택] 모드.
+Shift·Ctrl은 더하기, 빈 자리 클릭은 해제. 선택은 캔버스마다 `selected`(key 집합)로
+갖고, 렌더러를 다시 돌리지 않고 자홍 고리(`SELECT_GID`)를 덧그린다(축 범위 고정).
+좌표는 **누를 때** 모은다(그릴 때 모으지 않는 비용 규약 그대로). 오른쪽 클릭은
+어느 모드에서든 메뉴(`build_menu`)를 띄우고, 고른 점이 없으면 그 자리의 점을 쓴다.
+- **다른 plot** — `drilldown.sub_state`가 키 프레임을 고른 점으로 좁힌 **얕은
+  사본**을 만들고 `ExploreTab`을 그대로 담는다(탐색 탭과 같은 조작, 창 안에서 다시
+  drill-down 가능). 그룹 스타일·작업 세트는 원래 것을 함께 읽고, 제외는 하지 않는다.
+- **wafer map** — 키 프레임에는 die 좌표가 없어서 `loader.die_positions`가 그
+  wafer들의 `key·chip_x·chip_y`만 DB에서 읽는다(long DB는 `_long_key`로 읽기와 같은
+  key). 그리기는 `render/wafermap.py`(pcolormesh 한 번, y축 뒤집어 **좌상단 (1,1)**).
 
 ### 측정 조건 필터 (step · site · temp)
 

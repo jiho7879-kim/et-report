@@ -94,7 +94,9 @@ class ReportTab(StaleMixin, QWidget):
         self.chk_pick = QCheckBox("클릭·드래그로 점 제외")
         self.chk_pick.setToolTip(
             "점을 클릭하거나 네모로 끌어 감싸면 그 점들이 빠집니다.\n"
-            "되돌리기는 Ctrl+Z — 한 번 끈 네모가 통째로 돌아옵니다.")
+            "되돌리기는 Ctrl+Z — 한 번 끈 네모가 통째로 돌아옵니다.\n"
+            "끄면 클릭·드래그가 점을 고릅니다(Shift·Ctrl로 더하기) —\n"
+            "오른쪽 클릭 메뉴에서 고른 점으로 다른 plot·wafer map을 엽니다.")
         self.chk_pick.toggled.connect(lambda _: self.rebuild())
         tools.addWidget(self.chk_pick)
         self.chk_all = QCheckBox("모든 plot에서 함께 제외")
@@ -106,7 +108,8 @@ class ReportTab(StaleMixin, QWidget):
         self.state.exclude_all_plots = True
         tools.addWidget(self.chk_all)
         tools.addSpacing(14)
-        hint = QLabel("슬롯을 끌어다 놓으면 자리가 바뀝니다")
+        hint = QLabel("슬롯을 끌어다 놓으면 자리가 바뀝니다 · "
+                      "점을 고르고 오른쪽 클릭 → 세부 분석")
         hint.setObjectName("hint")
         tools.addWidget(hint)
         tools.addStretch(1)
