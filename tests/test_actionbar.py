@@ -63,7 +63,7 @@ def test_primary_button_is_the_tabs_own_button(qapp, win, index, label):
 def test_primary_button_never_moves(qapp, win):
     """탭을 옮겨도 주 동작의 자리는 같다 — 누를 것을 눈으로 찾지 않게."""
     spots = []
-    for index in range(3):
+    for index in range(len(win.anal_ws.tab_widgets())):
         _goto(qapp, win, index)
         btn = win.anal_ws.actionbar.primary_of(index)
         spots.append(btn.mapTo(win.anal_ws.actionbar, btn.rect().topLeft()))

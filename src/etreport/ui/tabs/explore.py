@@ -480,6 +480,42 @@ class ExploreTab(StaleMixin, QWidget):
                     return
         QMessageBox.information(self, "가득 참", "빈 슬롯이 없습니다")
 
+    def show_spec(self, spec) -> None:
+        """다른 탭이 고른 plot을 이 화면으로 — 회귀 스크리닝의 [탐색에서 열기].
+
+        축·종류·점·스케일·회귀선을 상태에 옮기고 위젯을 맞춘다(시그널을 막아
+        중간 상태로 다시 그리지 않는다). 그리기는 지연 계산 규약대로 dirty만.
+        """
+        ex = self.state.explore
+        for name in ("x", "y", "type", "mode", "logx_mode", "logy_mode",
+                     "fit", "fit_r2", "fit_eq", "fit_scope"):
+            setattr(ex, name, getattr(spec, name))
+        pairs = (
+            (self.cmb_type, PLOT_TYPES.index(ex.type) if ex.type in PLOT_TYPES else 0),
+            (self.cmb_point, POINT_MODES.index(ex.mode) if ex.mode in POINT_MODES else 0),
+            (self.cmb_fit_scope, FIT_SCOPES.index(ex.fit_scope)
+             if ex.fit_scope in FIT_SCOPES else 0),
+            *((self.cmb_scale[a], ("auto", "log", "linear").index(
+                getattr(ex, f"log{a}_mode"))) for a in ("x", "y")),
+        )
+        widgets = [w for w, _ in pairs] + [self.ed_x, self.ed_y, self.chk_fit,
+                                           self.chk_r2, self.chk_eq]
+        for w in widgets:
+            w.blockSignals(True)
+        try:
+            for w, i in pairs:
+                w.setCurrentIndex(i)
+            self.ed_x.setText(ex.x)
+            self.ed_y.setText(ex.y)
+            self.chk_fit.setChecked(ex.fit)
+            self.chk_r2.setChecked(ex.fit_r2)
+            self.chk_eq.setChecked(ex.fit_eq)
+        finally:
+            for w in widgets:
+                w.blockSignals(False)
+        self._sync_hint()
+        self.mark_stale()
+
     def refresh(self) -> None:
         """StaleMixin이 부르는 갱신 진입점."""
         self.redraw()
