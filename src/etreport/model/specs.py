@@ -88,6 +88,8 @@ class PlotSpec:
     fit_eq: bool = False             # 회귀식 표시
     # group = 범례(그룹)마다 한 줄 · all = 범례와 상관없이 보이는 점 전체로 한 줄
     fit_scope: str = "group"
+    # ols = 최소제곱 1차 · huber = 이상치에 강한 1차 · quad = 2차(`render/regression.py`)
+    fit_method: str = "ols"
     # 이 plot에서만 뺀 점(key) — [모든 plot에서 함께 제외]를 끈 채 찍은 것.
     # 세션 안에서만 산다(템플릿에 되쓰지 않는다). 비교·repr에서 뺀다.
     local_excluded: set[str] = field(default_factory=set, compare=False,
@@ -131,16 +133,36 @@ def parse_fit_scope(text) -> str:
     return "all" if toks & {"all", "전체"} else "group"
 
 
+FIT_METHODS = ("ols", "huber", "quad")
+#: 화면 콤보 글자 — FIT_METHODS와 같은 순서
+FIT_METHOD_LABELS = ("최소제곱 (1차)", "로버스트 (Huber)", "2차")
+_METHOD_TOKENS = {"huber": {"huber", "robust", "로버스트"},
+                  "quad": {"quad", "2차", "poly2", "quadratic"}}
+
+
+def parse_fit_method(text) -> str:
+    """템플릿 `fit` 열의 맞춤 방식 — `robust`/`huber`면 huber, `quad`/`2차`면 quad."""
+    if isinstance(text, (int, float, bool)) or text is None:
+        return "ols"
+    toks = {w for w in str(text).strip().lower().replace(";", ",")
+            .replace(" ", ",").split(",") if w}
+    for method, names in _METHOD_TOKENS.items():
+        if toks & names:
+            return method
+    return "ols"
+
+
 def fit_text(spec: PlotSpec) -> str:
-    """`parse_fit`·`parse_fit_scope`의 역 — 템플릿에 되쓸 값. 꺼져 있으면 빈칸."""
+    """`parse_fit`·`parse_fit_scope`·`parse_fit_method`의 역 — 템플릿에 되쓸 값."""
     if not spec.fit:
         return ""
-    return ",".join(["line"] + (["all"] if spec.fit_scope == "all" else [])
+    method = {"huber": ["robust"], "quad": ["quad"]}.get(spec.fit_method, [])
+    return ",".join(["line"] + method + (["all"] if spec.fit_scope == "all" else [])
                     + (["r2"] if spec.fit_r2 else [])
                     + (["eq"] if spec.fit_eq else []))
 
 
-FIT_FIELDS = ("fit", "fit_r2", "fit_eq", "fit_scope")
+FIT_FIELDS = ("fit", "fit_r2", "fit_eq", "fit_scope", "fit_method")
 
 
 def copy_fit(src: PlotSpec, dst: PlotSpec) -> None:

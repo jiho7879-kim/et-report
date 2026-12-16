@@ -643,7 +643,8 @@ def _draw_fits(ax, fit_in, spec: PlotSpec, lgx: bool, lgy: bool,
     many = len(names) > 1 or len(spec.pairs()) > 1
     lines: list[tuple[str, str]] = []
     for st, _pair, xs, ys in fit_in:
-        f = regression.fit_line(xs, ys, logx=lgx, logy=lgy)
+        f = regression.fit_line(xs, ys, logx=lgx, logy=lgy,
+                                method=getattr(spec, "fit_method", "ols"))
         if f is None:
             continue
         px, py = regression.line_points(f)

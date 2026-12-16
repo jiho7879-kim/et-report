@@ -24,6 +24,8 @@ from PySide6.QtWidgets import (
 
 from etreport.data.loader import item_columns
 from etreport.model.specs import (
+    FIT_METHOD_LABELS,
+    FIT_METHODS,
     FIT_SCOPE_LABELS,
     FIT_SCOPES,
     GEOM_COLUMNS,
@@ -245,6 +247,16 @@ class ExploreTab(StaleMixin, QWidget):
             FIT_SCOPES.index(ex.fit_scope) if ex.fit_scope in FIT_SCOPES else 0)
         on_combo(self.cmb_fit_scope, self._fit_changed)
         card.body.addWidget(row("선", self.cmb_fit_scope, stretch_at=1))
+        self.cmb_fit_method = QComboBox()
+        self.cmb_fit_method.addItems(FIT_METHOD_LABELS)
+        self.cmb_fit_method.setToolTip(
+            "최소제곱 (1차) — 보통의 직선\n"
+            "로버스트 (Huber) — 튀는 점에 끌려가지 않는 직선, R²는 가중 R²\n"
+            "2차 — y = a·x² + b·x + c (로그 축이면 그 공간에서)")
+        self.cmb_fit_method.setCurrentIndex(
+            FIT_METHODS.index(ex.fit_method) if ex.fit_method in FIT_METHODS else 0)
+        on_combo(self.cmb_fit_method, self._fit_changed)
+        card.body.addWidget(row("방식", self.cmb_fit_method, stretch_at=1))
         self._sync_fit_enabled()
         return card
 
@@ -254,6 +266,7 @@ class ExploreTab(StaleMixin, QWidget):
         ex.fit_r2 = self.chk_r2.isChecked()
         ex.fit_eq = self.chk_eq.isChecked()
         ex.fit_scope = FIT_SCOPES[max(0, self.cmb_fit_scope.currentIndex())]
+        ex.fit_method = FIT_METHODS[max(0, self.cmb_fit_method.currentIndex())]
         self._sync_fit_enabled()
         self.mark_stale()
 
@@ -263,7 +276,8 @@ class ExploreTab(StaleMixin, QWidget):
             return
         scatter = self.state.explore.type == "scatter"
         self.chk_fit.setEnabled(scatter)
-        for w in (self.chk_r2, self.chk_eq, self.cmb_fit_scope):
+        for w in (self.chk_r2, self.chk_eq, self.cmb_fit_scope,
+                  self.cmb_fit_method):
             w.setEnabled(scatter and self.chk_fit.isChecked())
 
     def _scale_changed(self, axis: str) -> None:
@@ -489,13 +503,15 @@ class ExploreTab(StaleMixin, QWidget):
         """
         ex = self.state.explore
         for name in ("x", "y", "type", "mode", "logx_mode", "logy_mode",
-                     "fit", "fit_r2", "fit_eq", "fit_scope"):
+                     "fit", "fit_r2", "fit_eq", "fit_scope", "fit_method"):
             setattr(ex, name, getattr(spec, name))
         pairs = (
             (self.cmb_type, PLOT_TYPES.index(ex.type) if ex.type in PLOT_TYPES else 0),
             (self.cmb_point, POINT_MODES.index(ex.mode) if ex.mode in POINT_MODES else 0),
             (self.cmb_fit_scope, FIT_SCOPES.index(ex.fit_scope)
              if ex.fit_scope in FIT_SCOPES else 0),
+            (self.cmb_fit_method, FIT_METHODS.index(ex.fit_method)
+             if ex.fit_method in FIT_METHODS else 0),
             *((self.cmb_scale[a], ("auto", "log", "linear").index(
                 getattr(ex, f"log{a}_mode"))) for a in ("x", "y")),
         )

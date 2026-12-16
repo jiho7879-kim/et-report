@@ -22,6 +22,8 @@ from PySide6.QtWidgets import (
 )
 
 from etreport.model.specs import (
+    FIT_METHOD_LABELS,
+    FIT_METHODS,
     FIT_SCOPE_LABELS,
     FIT_SCOPES,
     GEOM_COLUMNS,
@@ -258,6 +260,15 @@ class ReportTab(StaleMixin, QWidget):
             "전체 하나 — 범례와 상관없이 보이는 점 전체로 한 줄")
         on_combo(self.cmb_fit_scope, self._slot_edited)
         self.slot_card.body.addWidget(self.cmb_fit_scope)
+        self.cmb_fit_method = QComboBox()
+        for lab in FIT_METHOD_LABELS:
+            self.cmb_fit_method.addItem(f"방식: {lab}")
+        self.cmb_fit_method.setToolTip(
+            "최소제곱 (1차) — 보통의 직선\n"
+            "로버스트 (Huber) — 튀는 점에 끌려가지 않는 직선, R²는 가중 R²\n"
+            "2차 — y = a·x² + b·x + c")
+        on_combo(self.cmb_fit_method, self._slot_edited)
+        self.slot_card.body.addWidget(self.cmb_fit_method)
         self.btn_fit_all = GhostButton("회귀선 설정을 전 슬롯에")
         self.btn_fit_all.setToolTip(
             "이 슬롯의 회귀선 설정(켜기·R²·수식·범위)을 모든 페이지의\n"
@@ -423,6 +434,7 @@ class ReportTab(StaleMixin, QWidget):
         spec.fit_r2 = self.chk_r2.isChecked()
         spec.fit_eq = self.chk_eq.isChecked()
         spec.fit_scope = FIT_SCOPES[max(0, self.cmb_fit_scope.currentIndex())]
+        spec.fit_method = FIT_METHODS[max(0, self.cmb_fit_method.currentIndex())]
         self._sync_fit_enabled(spec)
 
     def _fit_to_all(self) -> int:
@@ -455,7 +467,8 @@ class ReportTab(StaleMixin, QWidget):
             self.cmb_type.currentData() or "scatter")
         on = typ == "scatter"
         self.chk_fit.setEnabled(on)
-        for w in (self.chk_r2, self.chk_eq, self.cmb_fit_scope):
+        for w in (self.chk_r2, self.chk_eq, self.cmb_fit_scope,
+                  self.cmb_fit_method):
             w.setEnabled(on and self.chk_fit.isChecked())
         self.btn_fit_all.setEnabled(self.state.report is not None)
 
@@ -527,6 +540,11 @@ class ReportTab(StaleMixin, QWidget):
             FIT_SCOPES.index(spec.fit_scope)
             if spec is not None and spec.fit_scope in FIT_SCOPES else 0)
         self.cmb_fit_scope.blockSignals(False)
+        self.cmb_fit_method.blockSignals(True)
+        self.cmb_fit_method.setCurrentIndex(
+            FIT_METHODS.index(spec.fit_method)
+            if spec is not None and spec.fit_method in FIT_METHODS else 0)
+        self.cmb_fit_method.blockSignals(False)
         self._sync_fit_enabled(spec)
         self.slot_card.setTitle(
             f"슬롯 {idx + 1}" if spec else f"슬롯 {idx + 1} (비어 있음)")

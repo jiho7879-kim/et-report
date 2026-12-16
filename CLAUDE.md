@@ -452,6 +452,17 @@ xy쌍마다 한 줄(`FIT_ALL_COLOR`)이다(`_pool_fit_inputs`). 선 색은 그�
 - 점의 그룹·색은 공용 [그룹] 절이 그대로 정한다(이 탭 전용 스타일은 없다). 그룹 변경은
   dirty만 — [스크리닝]을 다시 누르면 보던 (X, Y) 줄을 다시 고른다. [회귀선] 콤보는
   '전체 하나'(표 R²와 같은 맞춤)·'범례(그룹)마다'.
+- **맞춤 방식**(`specs.FIT_METHODS`: ols·huber·quad, `PlotSpec.fit_method`, 템플릿 `fit`
+  열 토큰 `robust`·`quad`)은 회귀선 전체의 옵션이다 — 탐색·리포트 슬롯·스크리닝이 같은
+  값을 본다. 계산은 `render/regression.py`의 `huber_block`(IRLS, c=1.345, MAD 척도,
+  **가중 R²**)·`quad_block`(표준화 x의 3×3 정규방정식)을 스크리닝과 `fit_line`이 함께
+  쓴다(한 코드라 표 R² = 그림 R²). huber는 Y가 한 열일 때만 블록으로 돌고, 모든 쌍이면
+  최소제곱 R² 위 `MAX_ROBUST_REFIT`쌍만 다시 맞춰 그 쌍만 남긴다. 2차의 p는 F 검정,
+  r 열은 √R²(부호 없음), 모든 쌍에서 방향은 열 순서 한쪽뿐이다.
+- `skip_siblings`(기본 끔): 둘 다 ADDP이고 재료(연쇄 포함)를 하나라도 함께 쓰는 쌍을
+  뺀다(`siblings`) — 같은 값의 두 변환이라 R²가 1에 붙는 쌍.
+- [리포트로 보내기]: **보이는 줄** 위에서 N쌍을 `report_pages`로 리포트 **뒤에 새 페이지**
+  (6슬롯씩)로 더한다 — 템플릿으로 짠 슬롯은 건드리지 않고, PPT는 페이지를 따라간다.
 
 ### legend (`mpl_renderer.place_legend`)
 

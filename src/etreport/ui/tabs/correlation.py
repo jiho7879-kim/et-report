@@ -41,7 +41,7 @@ from etreport.ui.widgets.cards import Card, GhostButton, row
 from etreport.ui.widgets.plot_canvas import PlotCanvas
 
 #: 표 머리글 — 숫자 열은 정렬할 때 글자가 아니라 값으로 비교한다
-HEADERS = ("순위", "Y", "X", "R²", "r", "기울기", "p", "n")
+HEADERS = ("순위", "Y", "X", "R²", "r", "기울기", "p", "n", "2차 계수")
 
 _IDX = Qt.UserRole + 1          # 0열에 담는 결과 번호(정렬해도 따라간다)
 
@@ -137,7 +137,12 @@ class CorrelationTab(StaleMixin, QWidget):
         self.btn_explore.setToolTip("고른 쌍을 탐색 탭으로 넘깁니다 — 점 제외·"
                                     "리포트 추가는 거기서 (줄 더블클릭과 같음)")
         self.btn_explore.clicked.connect(self._open_explore)
-        for b in (self.btn_copy, self.btn_explore):
+        self.btn_report = GhostButton("리포트로 보내기")
+        self.btn_report.setToolTip(
+            "보이는 결과 위에서 N쌍(인스펙터 [보낼 개수])을 리포트 구성의\n"
+            "새 페이지로 더합니다(6개씩 한 장). PPT에도 그대로 들어갑니다.")
+        self.btn_report.clicked.connect(self.send_to_report)
+        for b in (self.btn_copy, self.btn_explore, self.btn_report):
             b.setEnabled(False)
 
         self._sections = [self._setup_card()]
@@ -150,7 +155,8 @@ class CorrelationTab(StaleMixin, QWidget):
     # ── 워크스페이스에 넘기는 것 ─────────────────────────────
     def action_items(self) -> ActionItems:
         return ActionItems(primary=self.btn_run, status=self.lbl_info,
-                           extra=[self.btn_copy, self.btn_explore])
+                           extra=[self.btn_copy, self.btn_report,
+                                  self.btn_explore])
 
     def inspector_sections(self) -> list[QWidget]:
         return self._sections
@@ -188,6 +194,24 @@ class CorrelationTab(StaleMixin, QWidget):
             "측정이 아니라 정의가 만든 상관이라 뺍니다.")
         self.chk_linked.toggled.connect(self.mark_stale)
         card.body.addWidget(self.chk_linked)
+        self.chk_siblings = QCheckBox("재료가 겹치는 수식끼리도 빼기")
+        self.chk_siblings.setToolTip(
+            "둘 다 ADDP이고 재료를 하나라도 함께 쓰는 쌍을 뺍니다.\n"
+            "예: Vt 편차 근사와 Exp 항은 둘 다 Vt delta N의 변환이라 R²가 1에 붙습니다.")
+        self.chk_siblings.toggled.connect(self.mark_stale)
+        card.body.addWidget(self.chk_siblings)
+
+        from etreport.model.specs import FIT_METHOD_LABELS
+        self.cmb_method = QComboBox()
+        self.cmb_method.addItems(list(FIT_METHOD_LABELS))
+        self.cmb_method.setToolTip(
+            "최소제곱 (1차) — 보통의 직선 회귀\n"
+            "로버스트 (Huber) — 튀는 점에 끌려가지 않는 직선, R²는 가중 R²\n"
+            f"  (모든 쌍이면 최소제곱 위 {corr.MAX_ROBUST_REFIT:,}쌍만 다시 맞춤)\n"
+            "2차 — y = a·x² + b·x + c, p는 F 검정\n"
+            "그림의 회귀선도 같은 방식으로 그립니다.")
+        on_combo(self.cmb_method, self.mark_stale)
+        card.body.addWidget(row("방식", self.cmb_method, stretch_at=1))
 
         self.cmb_fit = QComboBox()
         self.cmb_fit.addItems(["전체 하나", "범례(그룹)마다"])
@@ -196,6 +220,13 @@ class CorrelationTab(StaleMixin, QWidget):
             "범례(그룹)마다 — 그룹마다 그룹 색 톤으로 한 줄씩")
         on_combo(self.cmb_fit, self._redraw_current)
         card.body.addWidget(row("회귀선", self.cmb_fit, stretch_at=1))
+
+        self.spn_send = QSpinBox()
+        self.spn_send.setRange(1, 60)
+        self.spn_send.setValue(6)
+        self.spn_send.setToolTip("[리포트로 보내기]가 보이는 결과 위에서 몇 쌍을 보낼지\n"
+                                 "(6개가 리포트 한 장)")
+        card.body.addWidget(row("보낼 개수", self.spn_send, stretch_at=1))
 
         hint = QLabel("로그 축 item(로그 패턴)은 log10 공간에서 맞춥니다 —\n"
                       "그림 위 R²와 같은 값입니다.\n"
@@ -241,12 +272,16 @@ class CorrelationTab(StaleMixin, QWidget):
         mode = self.mode()
         min_n = self.spn_min_n.value()
         skip = self.chk_linked.isChecked()
+        sib = self.chk_siblings.isChecked()
+        from etreport.model.specs import FIT_METHODS
+        method = FIT_METHODS[max(0, self.cmb_method.currentIndex())]
         base = corr.plot_frame(st)          # 상태는 UI 스레드에서 읽는다
         cols = corr.candidates(st)
 
         def work(report):
             return corr.screen(st, target, cols=cols, mode=mode, min_n=min_n,
-                               skip_linked=skip, base=base, report=report)
+                               skip_linked=skip, method=method,
+                               skip_siblings=sib, base=base, report=report)
 
         from etreport.ui.widgets.worker import run_in_background
         self.btn_run.setEnabled(False)
@@ -259,7 +294,9 @@ class CorrelationTab(StaleMixin, QWidget):
         keep = self.current()            # 다시 계산해도 보던 쌍을 그대로 고른다
         self.result = res
         self._fill_table()
+        from etreport.model.specs import FIT_METHOD_LABELS, FIT_METHODS
         what = (f"{res.target} vs 나머지" if res.target else "모든 쌍")
+        what += f" · {FIT_METHOD_LABELS[FIT_METHODS.index(res.method)]}"
         msg = f"{what} · 열 {res.columns}개 · 쌍 {res.pairs:,}개"
         if res.notes:
             msg += " — " + " · ".join(res.notes)
@@ -268,6 +305,7 @@ class CorrelationTab(StaleMixin, QWidget):
         has = bool(res.rows)
         self.btn_copy.setEnabled(has)
         self.btn_explore.setEnabled(has)
+        self.btn_report.setEnabled(has)
         if has:
             self._select_pair(keep)
         else:
@@ -290,7 +328,8 @@ class CorrelationTab(StaleMixin, QWidget):
             cells = [rank, QTableWidgetItem(y_txt), QTableWidgetItem(x_txt),
                      _NumItem(f"{f.r2:.3f}", f.r2), _NumItem(f"{f.r:+.3f}", f.r),
                      _NumItem(f"{f.slope:.4g}", f.slope),
-                     _NumItem(corr.fmt_p(f.p), f.p), _NumItem(f"{f.n:,}", f.n)]
+                     _NumItem(corr.fmt_p(f.p), f.p), _NumItem(f"{f.n:,}", f.n),
+                     _NumItem(f"{f.curv:.4g}", f.curv)]
             for c, item in enumerate(cells):
                 t.setItem(i, c, item)
         t.blockSignals(False)
@@ -299,6 +338,8 @@ class CorrelationTab(StaleMixin, QWidget):
         t.sortItems(0, Qt.AscendingOrder)
         # 대상을 정했으면 Y 열은 전부 같은 값이다 — 자리를 X에 준다
         t.setColumnHidden(1, bool(res and res.target))
+        # 2차 계수는 2차일 때만, r은 2차일 때 부호가 없는 다중 상관(√R²)이다
+        t.setColumnHidden(8, not (res and res.method == "quad"))
         t.resizeColumnsToContents()
         self._apply_filter(self.ed_filter.text())
 
@@ -425,7 +466,7 @@ class CorrelationTab(StaleMixin, QWidget):
 
     # ── 그리기 ───────────────────────────────────────────────
     def spec_for(self, f: corr.PairResult):
-        spec = corr.plot_spec(f, self.result.mode)
+        spec = corr.plot_spec(f, self.result.mode, self.result.method)
         if self.cmb_fit.currentIndex() == 1:
             spec.fit_scope = "group"
         return spec
@@ -457,6 +498,31 @@ class CorrelationTab(StaleMixin, QWidget):
         QApplication.clipboard().setText(corr.to_tsv(self.result, rows))
         from etreport.ui.widgets.toast import toast
         toast(self, f"결과 {len(rows):,}줄을 복사했습니다(보이는 순서·거른 결과)")
+
+    def send_to_report(self) -> int:
+        """보이는 결과 위 N쌍 → 리포트 새 페이지. 더한 페이지 수를 돌려준다."""
+        from etreport.ui.widgets.toast import toast
+        st = self.state
+        rows = self.visible_rows()[:self.spn_send.value()]
+        if not rows or self.result is None:
+            return 0
+        if st.report is None:
+            toast(self, "리포트가 없습니다 — 레일에서 Plot 템플릿을 고르고 [적용]")
+            return 0
+        res = self.result
+        title = (f"회귀 스크리닝 · {res.target}" if res.target
+                 else "회귀 스크리닝 · 모든 쌍")
+        start = max((p.number for p in st.report.pages), default=0) + 1
+        pages = corr.report_pages(rows, res.mode, res.method, start, title)
+        if self.cmb_fit.currentIndex() == 1:
+            for pg in pages:
+                for s in pg.slots:
+                    if s is not None:
+                        s.fit_scope = "group"
+        st.report.pages.extend(pages)
+        self.bus.report_changed.emit()
+        toast(self, f"{len(rows)}쌍을 리포트 {len(pages)}장(Page {start}~)에 더했습니다")
+        return len(pages)
 
     def visible_rows(self) -> list[corr.PairResult]:
         """화면에 보이는 줄 — 정렬 순서 그대로, 거른 줄은 빼고."""

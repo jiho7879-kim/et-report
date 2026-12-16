@@ -311,3 +311,125 @@ def test_tab_fit_per_group_and_keeps_selection_on_rerun(win):
     assert len(lines) >= len(shown_groups) > 1
     tab.run()                                   # 다시 계산해도 보던 쌍
     assert (tab.current().x, tab.current().y) == (picked.x, picked.y)
+
+
+# ── 맞춤 방식·형제 수식·리포트로 보내기(2026-12-16 후속 2) ─────────
+def test_huber_resists_outliers_and_quad_matches_polyfit():
+    rng = np.random.default_rng(5)
+    x = rng.uniform(0, 10, 300)
+    y = 2 * x + 1 + rng.normal(0, 0.5, 300)
+    y[:15] += 40                                  # 위로 튄 점 5%
+    ols = regression.fit_line(x, y)
+    hub = regression.fit_line(x, y, method="huber")
+    assert abs(hub.intercept - 1) < abs(ols.intercept - 1) / 5
+    assert hub.slope == pytest.approx(2, abs=0.05) and hub.r2 > ols.r2
+    from sklearn.linear_model import HuberRegressor
+    sk = HuberRegressor(epsilon=regression.HUBER_C).fit(x[:, None], y)
+    assert hub.slope == pytest.approx(sk.coef_[0], abs=0.02)
+    y2 = 0.5 * x ** 2 - 3 * x + 2 + rng.normal(0, 0.3, 300)
+    q = regression.fit_line(x, y2, method="quad")
+    assert (q.curv, q.slope, q.intercept) == pytest.approx(tuple(np.polyfit(x, y2, 2)))
+    px, py = regression.line_points(q)
+    assert np.allclose(py, q.curv * px ** 2 + q.slope * px + q.intercept)
+    assert "x²" in regression.equation(q)
+    assert "(가중)" in regression.r2_text(hub)
+
+
+def test_quad_block_matches_scalar_with_nulls():
+    rng = np.random.default_rng(7)
+    x = rng.normal(3, 1, (200, 3))
+    y = (x[:, :1] ** 2) + rng.normal(0, 0.2, (200, 1))
+    x[rng.random((200, 3)) < 0.1] = np.nan
+    q = regression.quad_block(x, y)
+    for a in range(3):
+        f = regression.fit_line(x[:, a], y[:, 0], method="quad")
+        assert q["r2"][a, 0] == pytest.approx(f.r2, abs=1e-9)
+        assert q["a2"][a, 0] == pytest.approx(f.curv, rel=1e-7)
+
+
+@pytest.mark.parametrize("method", ["huber", "quad"])
+@pytest.mark.parametrize("target", ["Idsat N SVT", ""])
+def test_methods_table_r2_equals_plot_r2(demo_state, method, target):
+    st = demo_state
+    res = corr.screen(st, target, method=method)
+    assert res.method == method and res.rows
+    from etreport.data import loader
+    for f in res.rows[:3]:
+        df = loader.with_values(st, corr.plot_frame(st), [f.x, f.y])
+        g = regression.fit_line(df[f.x].to_numpy(), df[f.y].to_numpy(),
+                                f.logx, f.logy, method=method)
+        assert f.r2 == pytest.approx(g.r2, abs=1e-9)
+        assert 0 <= f.p <= 1
+
+
+def test_quad_p_value_is_f_test():
+    from scipy import stats
+    r2, n = 0.3, 40
+    f = (r2 / 2) / ((1 - r2) / (n - 3))
+    assert corr.p_values_quad(np.array([r2]), np.array([n]))[0] == \
+        pytest.approx(stats.f.sf(f, 2, n - 3))
+
+
+def test_sibling_formulas_are_skipped_when_asked(demo_state):
+    st = demo_state
+    anc = corr.formula_ancestors(st.rf)
+    assert corr.siblings("Vt 편차 근사", "Exp 항", anc)
+    assert not corr.siblings("Vtlin N SVT", "Exp 항", anc)     # REAL은 형제가 아니다
+    off = corr.screen(st, "")
+    on = corr.screen(st, "", skip_siblings=True)
+    pair = {"Vt 편차 근사", "Exp 항"}
+    assert any({r.x, r.y} == pair for r in off.rows)
+    assert not any({r.x, r.y} == pair for r in on.rows)
+    assert not any(corr.siblings(r.x, r.y, anc) for r in on.rows)
+
+
+def test_report_pages_six_per_page():
+    rows = [_pr(f"X{i}", "Y") for i in range(8)]
+    pages = corr.report_pages(rows, "avg", "huber", start=4, title="T")
+    assert [p.number for p in pages] == [4, 5]
+    assert [p.title for p in pages] == ["T (1/2)", "T (2/2)"]
+    s = pages[0].slots[0]
+    assert (s.x, s.y, s.mode, s.fit, s.fit_method, s.fit_scope) == \
+        ("X0", "Y", "avg", True, "huber", "all")
+    assert sum(1 for s in pages[1].slots if s) == 2
+
+
+def test_fit_method_template_round_trip():
+    from etreport.model.specs import PlotSpec, fit_text, parse_fit, parse_fit_method
+    for m in ("ols", "huber", "quad"):
+        s = PlotSpec(fit=True, fit_r2=True, fit_method=m)
+        txt = fit_text(s)
+        assert parse_fit_method(txt) == m and parse_fit(txt)[:2] == (True, True)
+    assert parse_fit_method("line, 2차") == "quad"
+    assert parse_fit_method("로버스트") == "huber"
+    assert parse_fit_method(None) == "ols"
+
+
+def test_tab_method_and_send_to_report(win):
+    from etreport.render.mpl_renderer import FIT_GID
+    ws = win.anal_ws
+    tab = ws.tab_corr
+    st = ws.state
+    tab.ed_target.setText("Idsat N SVT")
+    tab.cmb_method.setCurrentIndex(2)            # 2차
+    tab.run()
+    assert tab.result.method == "quad"
+    assert not tab.table.isColumnHidden(8)
+    assert tab.canvas.spec.fit_method == "quad"
+    assert [ln for ln in tab.canvas.figure.axes[0].lines if ln.get_gid() == FIT_GID]
+    before = len(st.report.pages)
+    tab.spn_send.setValue(8)
+    tab.add_filter("R²", ">=", "0")
+    assert tab.send_to_report() == 2
+    new = st.report.pages[before:]
+    sent = [s for p in new for s in p.slots if s]
+    vis = tab.visible_rows()[:8]
+    assert [(s.x, s.y) for s in sent] == [(r.x, r.y) for r in vis]
+    assert all(s.fit_method == "quad" for s in sent)
+    assert new[0].number == max(p.number for p in st.report.pages[:before]) + 1
+    rt = ws.tab_report
+    assert getattr(rt, rt.stale_button_attr).property("dirty") == "true"
+    # 탐색으로 넘기면 방식도 같이 간다
+    tab._open_explore()
+    assert ws.state.explore.fit_method == "quad"
+    assert ws.tab_explore.cmb_fit_method.currentIndex() == 2
