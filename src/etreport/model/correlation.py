@@ -30,6 +30,7 @@ import numpy as np
 import polars as pl
 
 from etreport.render.ranges import resolve_log
+from etreport.render.regression import huber_block, quad_block
 
 #: 맞춤에 쓸 최소 점 수 — 2~3점짜리 직선은 R²가 늘 높게 나와 맨 위를 차지한다
 MIN_N = 5
@@ -43,6 +44,9 @@ BLOCK_BYTES = 64 * 1024 * 1024
 #: 점 모드 — 탐색 탭의 [점]과 같은 값(`specs.POINT_MODES`의 앞 셋)
 MODES = ("site", "avg", "med")
 MODE_LABELS = ("측정점 그대로", "wafer 평균", "wafer 중앙값")
+#: 모든 쌍 + 로버스트에서 다시 맞출 쌍 수 — 최소제곱 R² 순 위에서부터.
+#: Huber는 반복(IRLS)이라 쌍마다 행 전체를 수십 번 훑는다(300열이면 4.5만 쌍).
+MAX_ROBUST_REFIT = 2000
 
 
 @dataclass
@@ -57,6 +61,7 @@ class PairResult:
     p: float                 # 기울기 = 0 검정(t, 자유도 n-2) 양측 p
     logx: bool
     logy: bool
+    curv: float = 0.0        # 2차일 때 x²의 계수(맞춤 공간)
 
 
 @dataclass
@@ -64,6 +69,7 @@ class ScreenResult:
     rows: list[PairResult] = field(default_factory=list)
     mode: str = "site"
     target: str = ""          # 빈 값 = 모든 쌍
+    method: str = "ols"       # ols | huber | quad (`specs.FIT_METHODS`)
     columns: int = 0          # 훑은 열 수
     pairs: int = 0            # 맞춘 쌍 수(MIN_N 통과)
     notes: list[str] = field(default_factory=list)
@@ -90,6 +96,35 @@ def p_values(r: np.ndarray, n: np.ndarray) -> np.ndarray:
     p = 2 * stdtr(np.where(df > 0, df, 1), -np.abs(t))
     p = np.where(np.abs(r) >= 1, 0.0, p)
     return np.where(df > 0, p, np.nan)
+
+
+def p_values_quad(r2: np.ndarray, n: np.ndarray) -> np.ndarray:
+    """2차 회귀 전체 F 검정(분자 자유도 2, 분모 n-3)의 p."""
+    from scipy.special import fdtrc
+    r2 = np.asarray(r2, dtype=float)
+    d2 = np.asarray(n, dtype=float) - 3
+    with np.errstate(divide="ignore", invalid="ignore"):
+        f = (r2 / 2) / (np.maximum(1 - r2, 0.0) / d2)
+    p = fdtrc(2, np.where(d2 > 0, d2, 1), np.where(np.isfinite(f), f, 0.0))
+    p = np.where(r2 >= 1, 0.0, p)
+    return np.where(d2 > 0, p, np.nan)
+
+
+def method_stats(xb: np.ndarray, yb: np.ndarray, method: str
+                 ) -> dict[str, np.ndarray]:
+    """맞춤 방식별 블록 통계 — 렌더러(`regression.fit_line`)와 같은 함수를 쓴다.
+
+    huber는 Y가 한 열일 때만(IRLS 가중치가 쌍마다 행 전체라서) — 여러 열이면
+    최소제곱으로 두고 `screen`이 위 쌍만 다시 맞춘다.
+    """
+    if method == "quad":
+        q = quad_block(xb, yb)
+        return {"n": q["n"], "slope": q["a1"], "intercept": q["a0"],
+                "curv": q["a2"], "r2": q["r2"], "r": np.sqrt(q["r2"])}
+    if method == "huber" and yb.shape[1] == 1:
+        h = huber_block(xb, yb[:, 0])
+        return {k: v[:, None] for k, v in h.items()}
+    return block_stats(xb, yb)
 
 
 def block_stats(xb: np.ndarray, yb: np.ndarray) -> dict[str, np.ndarray]:
@@ -167,6 +202,15 @@ def linked(a: str, b: str, anc: dict[str, set[str]]) -> bool:
     return a in anc.get(b, ()) or b in anc.get(a, ())
 
 
+def siblings(a: str, b: str, anc: dict[str, set[str]]) -> bool:
+    """둘 다 수식(ADDP)이고 재료를 하나라도 함께 쓰는가(연쇄 포함).
+
+    `Vt 편차 근사 = Sqrt(Abs({Vt delta N}))`와 `Exp 항 = Exp(-{Vt delta N}*10)`는
+    서로 재료는 아니지만 같은 값의 두 변환이라 R²가 1에 붙는다.
+    """
+    return bool(anc.get(a)) and bool(anc.get(b)) and bool(anc[a] & anc[b])
+
+
 # ── 상태 위에서 ──────────────────────────────────────────────────
 def candidates(state) -> list[str]:
     """스크리닝 대상이 될 수 있는 숫자 열 — **지금 값을 읽을 수 있는 것**만.
@@ -221,19 +265,25 @@ def _blocks(names: list[str], rows: int) -> list[list[str]]:
 def screen(state, target: str = "", cols: list[str] | None = None,
            mode: str = "site", min_n: int = MIN_N,
            skip_linked: bool = True,
+           method: str = "ols",
+           skip_siblings: bool = False,
            base: pl.DataFrame | None = None,
            report: Callable[[int, int, str], None] | None = None
            ) -> ScreenResult:
     """회귀 스크리닝. `target`을 주면 그 열 vs 나머지, 비우면 모든 쌍.
 
+    `method`는 ols·huber·quad — 줄을 고르면 그림이 같은 방식으로 맞춘다.
+    `skip_siblings`면 재료를 함께 쓰는 수식끼리의 쌍도 뺀다.
     `skip_linked`면 한쪽이 다른 쪽의 ADDP 수식 재료인 쌍(정의가 만든 상관)을 뺀다.
     `base`는 그림에 찍힐 키 프레임(없으면 `plot_frame(state)`) — 탭은 UI
     스레드에서 만들어 넘기고 이 함수만 워커에서 돈다. 정렬은 R² 내림차순
     (같으면 p 오름차순). 측정점 수가 많으면 p가 전부 0에 붙어 순위를 가르지
     못하므로 효과 크기(R²)가 먼저다.
     """
-    res = ScreenResult(mode=mode if mode in MODES else "site", target=target)
-    mode = res.mode
+    from etreport.model.specs import FIT_METHODS
+    res = ScreenResult(mode=mode if mode in MODES else "site", target=target,
+                       method=method if method in FIT_METHODS else "ols")
+    mode, method = res.mode, res.method
     if base is None:
         base = plot_frame(state)
     names = list(dict.fromkeys(cols if cols is not None else candidates(state)))
@@ -257,8 +307,8 @@ def screen(state, target: str = "", cols: list[str] | None = None,
             names = names[:MAX_PAIR_COLUMNS]
         xs = ys = names
     res.columns = len(names)
-    anc = formula_ancestors(state.rf) if skip_linked else {}
-    n_linked = 0
+    anc = formula_ancestors(state.rf) if (skip_linked or skip_siblings) else {}
+    n_linked = n_sib = 0
 
     rows_n = base.height
     xblocks = _blocks(xs, rows_n)
@@ -283,7 +333,7 @@ def screen(state, target: str = "", cols: list[str] | None = None,
         else:
             yb = xb if i == j else _columns_block(state, base, yblocks[j],
                                                   mode, logs)
-        st = block_stats(xb, yb)
+        st = method_stats(xb, yb, method)
         xn, yn = xblocks[i], yblocks[j]
         for a in range(len(xn)):
             for b in range(len(yn)):
@@ -293,21 +343,31 @@ def screen(state, target: str = "", cols: list[str] | None = None,
                 r = float(st["r"][a, b])
                 if n < min_n or not math.isfinite(r):
                     continue
-                if anc and linked(xn[a], yn[b], anc):
+                if skip_linked and linked(xn[a], yn[b], anc):
                     n_linked += 1
+                    continue
+                if skip_siblings and siblings(xn[a], yn[b], anc):
+                    n_sib += 1
                     continue
                 found.append(PairResult(
                     x=xn[a], y=yn[b], n=n, slope=float(st["slope"][a, b]),
-                    intercept=float(st["intercept"][a, b]), r=r, r2=r * r,
-                    p=math.nan, logx=logs[xn[a]], logy=logs[yn[b]]))
+                    intercept=float(st["intercept"][a, b]), r=r,
+                    r2=float(st["r2"][a, b]), p=math.nan, logx=logs[xn[a]],
+                    logy=logs[yn[b]],
+                    curv=float(st["curv"][a, b]) if "curv" in st else 0.0))
     if n_linked:
         res.notes.append(f"수식으로 이어진 쌍 {n_linked}개는 뺐습니다"
                          "(한쪽이 다른 쪽의 ADDP 재료)")
+    if n_sib:
+        res.notes.append(f"재료를 함께 쓰는 수식끼리의 쌍 {n_sib}개는 뺐습니다")
+    if method == "huber" and not target and found:
+        found = _robust_refit(state, base, found, mode, logs, min_n, res)
     if report is not None:
         report(len(jobs), len(jobs), "정렬")
     if found:
-        ps = p_values(np.array([f.r for f in found]),
-                      np.array([f.n for f in found]))
+        ns = np.array([f.n for f in found])
+        ps = (p_values_quad(np.array([f.r2 for f in found]), ns)
+              if method == "quad" else p_values(np.array([f.r for f in found]), ns))
         for f, p in zip(found, ps):
             f.p = float(p)
     found.sort(key=lambda f: (-f.r2, f.p if math.isfinite(f.p) else 1.0))
@@ -319,12 +379,62 @@ def screen(state, target: str = "", cols: list[str] | None = None,
     return res
 
 
-def plot_spec(row: PairResult, mode: str):
+def _robust_refit(state, base, found: list[PairResult], mode: str,
+                  logs: dict[str, bool], min_n: int,
+                  res: ScreenResult) -> list[PairResult]:
+    """모든 쌍 + 로버스트 — 최소제곱 R² 위 `MAX_ROBUST_REFIT`쌍만 Huber로 다시 맞춘다.
+
+    나머지는 표에서 뺀다(한 표에 두 방식이 섞이면 R²를 나란히 비교할 수 없다).
+    """
+    found.sort(key=lambda f: -f.r2)
+    keep = found[:MAX_ROBUST_REFIT]
+    if len(found) > len(keep):
+        res.notes.append(f"로버스트는 최소제곱 R² 위 {len(keep):,}쌍만 다시 맞췄습니다"
+                         f"(전체 {len(found):,}쌍). 대상 Y를 고르면 전부 맞춥니다")
+    by_y: dict[str, list[PairResult]] = {}
+    for f in keep:
+        by_y.setdefault(f.y, []).append(f)
+    out: list[PairResult] = []
+    for y, rows in by_y.items():
+        xs = [f.x for f in rows]
+        block = _columns_block(state, base, [y, *xs], mode, logs)
+        h = huber_block(block[:, 1:], block[:, 0])
+        for k, f in enumerate(rows):
+            if int(h["n"][k]) < min_n or not math.isfinite(float(h["r2"][k])):
+                continue
+            f.slope, f.intercept = float(h["slope"][k]), float(h["intercept"][k])
+            f.r2, f.r, f.n = float(h["r2"][k]), float(h["r"][k]), int(h["n"][k])
+            out.append(f)
+    return out
+
+
+def plot_spec(row: PairResult, mode: str, method: str = "ols"):
     """결과 한 줄 → 그 산점도의 PlotSpec. 회귀선은 '전체 하나'(표의 R²와 같은 맞춤)."""
     from etreport.model.specs import PlotSpec
     return PlotSpec(title=f"{row.y} vs {row.x}", x=row.x, y=row.y,
                     type="scatter", mode=mode, fit=True, fit_r2=True,
-                    fit_eq=True, fit_scope="all")
+                    fit_eq=True, fit_scope="all", fit_method=method)
+
+
+def report_pages(rows: list[PairResult], mode: str, method: str,
+                 start: int, title: str) -> list:
+    """결과 줄 → 리포트 **새 페이지**들(6슬롯씩, 순서 그대로).
+
+    있는 슬롯을 덮지 않고 뒤에 페이지를 더한다 — 템플릿으로 짜 둔 리포트를
+    건드리지 않는다. PPT는 리포트 페이지에서 만들어지므로 그대로 따라간다.
+    """
+    from etreport.model.specs import PageSpec
+    pages = []
+    for k in range(0, len(rows), 6):
+        chunk = rows[k:k + 6]
+        no = start + len(pages)
+        total = (len(rows) + 5) // 6
+        name = title if total == 1 else f"{title} ({len(pages) + 1}/{total})"
+        page = PageSpec(number=no, title=name)
+        for i, f in enumerate(chunk):
+            page.slots[i] = plot_spec(f, mode, method)
+        pages.append(page)
+    return pages
 
 
 def fmt_p(p: float) -> str:

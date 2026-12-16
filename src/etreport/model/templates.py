@@ -26,6 +26,7 @@ from etreport.model.specs import (
     ReportSpec,
     TableRowSpec,
     parse_fit,
+    parse_fit_method,
     parse_fit_scope,
 )
 
@@ -274,6 +275,7 @@ def build_report(t: Templates, report: str) -> ReportSpec:
                 (page.slots[idx].fit, page.slots[idx].fit_r2,
                  page.slots[idx].fit_eq) = parse_fit(r.get("fit"))
                 page.slots[idx].fit_scope = parse_fit_scope(r.get("fit"))
+                page.slots[idx].fit_method = parse_fit_method(r.get("fit"))
             if any(page.slots):
                 spec.pages.append(page)
 
