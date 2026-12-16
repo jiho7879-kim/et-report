@@ -356,10 +356,11 @@ def screen(state, target: str = "", cols: list[str] | None = None,
                     logy=logs[yn[b]],
                     curv=float(st["curv"][a, b]) if "curv" in st else 0.0))
     if n_linked:
-        res.notes.append(f"수식으로 이어진 쌍 {n_linked}개는 뺐습니다"
-                         "(한쪽이 다른 쪽의 ADDP 재료)")
+        res.notes.append(f"계산항목 쌍 {n_linked}개는 뺐습니다"
+                         "(한쪽이 다른 쪽의 ADDP 수식 재료)")
     if n_sib:
-        res.notes.append(f"재료를 함께 쓰는 수식끼리의 쌍 {n_sib}개는 뺐습니다")
+        res.notes.append(f"R² 1에 붙는 수식끼리의 쌍 {n_sib}개는 뺐습니다"
+                         "(재료를 함께 쓰는 ADDP)")
     if method == "huber" and not target and found:
         found = _robust_refit(state, base, found, mode, logs, min_n, res)
     if report is not None:

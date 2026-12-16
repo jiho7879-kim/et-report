@@ -217,6 +217,15 @@ def test_tab_runs_and_row_click_draws_scatter_with_fit(win):
     assert tab.btn_run.property("dirty") == "true"
 
 
+def test_tab_exclusion_option_labels(win):
+    """사용자 요청(2026-12-16): 옵션 이름은 하는 일을 바로 말한다."""
+    tab = win.anal_ws.tab_corr
+    assert tab.chk_linked.text() == "계산항목 제외"
+    assert tab.chk_linked.isChecked()
+    assert tab.chk_siblings.text() == "R² 1인 경우 제외"
+    assert not tab.chk_siblings.isChecked()
+
+
 def test_tab_filter_and_open_in_explore(win):
     ws = win.anal_ws
     tab = ws.tab_corr

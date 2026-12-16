@@ -187,17 +187,18 @@ class CorrelationTab(StaleMixin, QWidget):
         self.spn_min_n.valueChanged.connect(self.mark_stale)
         card.body.addWidget(row("최소 점 수", self.spn_min_n, stretch_at=1))
 
-        self.chk_linked = QCheckBox("수식으로 이어진 쌍 빼기")
+        self.chk_linked = QCheckBox("계산항목 제외")
         self.chk_linked.setChecked(True)
         self.chk_linked.setToolTip(
-            "한쪽이 다른 쪽의 ADDP 수식 재료인 쌍(예: Idsat N/P와 Idsat N SVT)은\n"
-            "측정이 아니라 정의가 만든 상관이라 뺍니다.")
+            "한쪽이 다른 쪽을 계산하는 재료인 쌍(ADDP 수식 — 예: Idsat N/P와\n"
+            "Idsat N SVT)을 뺍니다. 측정이 아니라 정의가 만든 상관입니다.")
         self.chk_linked.toggled.connect(self.mark_stale)
         card.body.addWidget(self.chk_linked)
-        self.chk_siblings = QCheckBox("재료가 겹치는 수식끼리도 빼기")
+        self.chk_siblings = QCheckBox("R² 1인 경우 제외")
         self.chk_siblings.setToolTip(
-            "둘 다 ADDP이고 재료를 하나라도 함께 쓰는 쌍을 뺍니다.\n"
-            "예: Vt 편차 근사와 Exp 항은 둘 다 Vt delta N의 변환이라 R²가 1에 붙습니다.")
+            "같은 값을 두 번 변환한 수식끼리라 R²가 1에 붙는 쌍을 뺍니다.\n"
+            "기준: 둘 다 ADDP이고 재료를 하나라도 함께 쓰는 쌍\n"
+            "(예: Vt 편차 근사와 Exp 항은 둘 다 Vt delta N의 변환).")
         self.chk_siblings.toggled.connect(self.mark_stale)
         card.body.addWidget(self.chk_siblings)
 
