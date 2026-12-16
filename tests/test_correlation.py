@@ -233,3 +233,81 @@ def test_tab_filter_and_open_in_explore(win):
     ex = ws.state.explore
     assert (ex.x, ex.y, ex.fit, ex.fit_scope) == (f.x, f.y, True, "all")
     assert ws.tab_explore.ed_x.text() == f.x and ws.tab_explore.chk_fit.isChecked()
+
+
+# ── 거르기(2026-12-16 후속) ──────────────────────────────────────
+def _pr(x, y, r2=0.5, n=10, p=0.01):
+    return corr.PairResult(x, y, n, 1.0, 0.0, r2 ** 0.5, r2, p, False, False)
+
+
+def test_search_wildcard_matches_either_axis():
+    r = _pr("AA_Vt_S1", "Idsat")
+    assert corr.keep_row(r, "AA*S*")
+    assert corr.keep_row(r, "aa*s1")            # 대소문자 무시
+    assert corr.keep_row(r, "idsat")            # Y 쪽도 본다
+    assert corr.keep_row(r, "AA?Vt")            # ? = 한 글자
+    assert not corr.keep_row(r, "AA*Z*")
+    assert corr.keep_row(r, "")
+
+
+@pytest.mark.parametrize("col,op,val,want", [
+    ("X", "포함", "Vt", True), ("X", "미포함", "Vt", False),
+    ("X", "같음", "aa_vt_s1", True), ("X", "같음", "AA", False),
+    ("X", "같음", "AA*", True), ("X", "다름", "AA*", False),
+    ("X", "시작", "AA", True), ("X", "끝", "S1", True), ("X", "끝", "S2", False),
+    ("R²", ">=", "0.5", True), ("R²", ">", "0.5", False), ("R²", "<", "0.6", True),
+    ("n", "=", "10", True), ("n", "≠", "10", False), ("p", "<=", "1e-2", True),
+    ("|r|", ">=", "0.7", True),
+])
+def test_column_filters(col, op, val, want):
+    f = corr.RowFilter(col, op, val)
+    assert f.valid()
+    assert f.test(_pr("AA_Vt_S1", "Idsat")) is want
+
+
+def test_invalid_filters_are_ignored():
+    assert not corr.RowFilter("R²", ">=", "abc").valid()
+    assert not corr.RowFilter("X", ">=", "1").valid()        # 글자 열에 부등호
+    r = _pr("A", "B")
+    assert corr.keep_row(r, "", [corr.RowFilter("R²", ">=", "abc")])
+
+
+def test_tab_column_filters_wildcard_and_copy(win, qapp):
+    tab = win.anal_ws.tab_corr
+    tab.run()                                   # 모든 쌍
+    total = tab.table.rowCount()
+    tab.ed_filter.setText("Vt*N*")
+    vis = tab.visible_rows()
+    assert vis and len(vis) < total
+    assert tab.current() in vis                  # 걸러진 줄의 그림이 남지 않는다
+    assert (tab.canvas.spec.x, tab.canvas.spec.y) == (tab.current().x, tab.current().y)
+    assert all(corr.wildcard_match("Vt*N*", r.x) or corr.wildcard_match("Vt*N*", r.y)
+               for r in vis)
+    assert tab.add_filter("R²", ">=", "0.3")
+    assert not tab.add_filter("R²", ">=", "0.3")   # 같은 필터 두 번은 안 붙는다
+    vis2 = tab.visible_rows()
+    assert vis2 and all(r.r2 >= 0.3 for r in vis2) and len(vis2) <= len(vis)
+    assert "/" in tab.lbl_shown.text()
+    tab._copy()
+    lines = qapp.clipboard().text().splitlines()
+    assert len(lines) == len(vis2) + 1
+    tab.clear_filters()
+    tab.ed_filter.clear()
+    assert len(tab.visible_rows()) == total
+
+
+def test_tab_fit_per_group_and_keeps_selection_on_rerun(win):
+    from etreport.render.mpl_renderer import FIT_GID
+    tab = win.anal_ws.tab_corr
+    tab.ed_target.setText("Idsat N SVT")
+    tab.run()
+    tab.table.selectRow(2)
+    picked = tab.current()
+    tab.cmb_fit.setCurrentIndex(1)
+    tab._redraw_current()
+    lines = [ln for ln in tab.canvas.figure.axes[0].lines if ln.get_gid() == FIT_GID]
+    shown_groups = [g for g in win.anal_ws.state.groups if g.visible and g.fit]
+    assert tab.canvas.spec.fit_scope == "group"
+    assert len(lines) >= len(shown_groups) > 1
+    tab.run()                                   # 다시 계산해도 보던 쌍
+    assert (tab.current().x, tab.current().y) == (picked.x, picked.y)

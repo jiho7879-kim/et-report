@@ -335,13 +335,104 @@ def fmt_p(p: float) -> str:
     return f"{p:.2e}" if p < 1e-3 else f"{p:.4f}"
 
 
-def to_tsv(res: ScreenResult) -> str:
-    """결과 표를 엑셀에 붙일 TSV로."""
+def to_tsv(res: ScreenResult, rows: list[PairResult] | None = None) -> str:
+    """결과 표를 엑셀에 붙일 TSV로. `rows`를 주면 그 줄만(화면에서 거른 결과)."""
     head = ["순위", "Y", "X", "R²", "r", "기울기", "절편", "p", "n", "log x", "log y"]
     lines = ["\t".join(head)]
-    for i, f in enumerate(res.rows, 1):
+    for i, f in enumerate(res.rows if rows is None else rows, 1):
         lines.append("\t".join(map(str, [
             i, f.y, f.x, f"{f.r2:.4f}", f"{f.r:.4f}", f"{f.slope:.6g}",
             f"{f.intercept:.6g}", fmt_p(f.p), f.n,
             "Y" if f.logx else "", "Y" if f.logy else ""])))
     return "\n".join(lines)
+
+
+# ── 결과 거르기 ──────────────────────────────────────────────────
+#: 표 열 이름 → 결과 값. 화면 머리글·열 필터·복사가 같은 이름을 쓴다.
+FILTER_COLUMNS = ("Y", "X", "R²", "|r|", "r", "기울기", "p", "n")
+TEXT_COLUMNS = ("Y", "X")
+#: 글자 열 연산 — `*`는 아무 글자(와일드카드)
+TEXT_OPS = ("포함", "같음", "다름", "시작", "끝", "미포함")
+#: 숫자 열 연산
+NUM_OPS = (">=", ">", "<=", "<", "=", "≠")
+
+
+def column_value(row: PairResult, col: str):
+    return {"Y": row.y, "X": row.x, "R²": row.r2, "|r|": abs(row.r),
+            "r": row.r, "기울기": row.slope, "p": row.p, "n": row.n}[col]
+
+
+def wildcard_match(pattern: str, text: str, whole: bool = False) -> bool:
+    """`*`(아무 글자)·`?`(한 글자) 와일드카드, 대소문자 무시.
+
+    `whole`이 아니면 **어디든 들어 있으면** 맞는다 — `AA*S*`는 AA 뒤 어딘가에
+    S가 있는 이름. 와일드카드가 없으면 그냥 '포함'이다.
+    """
+    import fnmatch
+    p, t = pattern.strip().casefold(), (text or "").casefold()
+    if not p:
+        return True
+    if not whole:
+        p = f"*{p.strip('*')}*" if p.strip("*") else "*"
+    return fnmatch.fnmatchcase(t, p)
+
+
+def _num(text: str) -> float | None:
+    try:
+        return float(str(text).strip().replace(",", ""))
+    except ValueError:
+        return None
+
+
+@dataclass(frozen=True)
+class RowFilter:
+    column: str
+    op: str
+    value: str
+
+    def label(self) -> str:
+        return f"{self.column} {self.op} {self.value}"
+
+    def valid(self) -> bool:
+        if self.column not in FILTER_COLUMNS:
+            return False
+        if self.column in TEXT_COLUMNS:
+            return self.op in TEXT_OPS
+        return self.op in NUM_OPS and _num(self.value) is not None
+
+    def test(self, row: PairResult) -> bool:
+        v = column_value(row, self.column)
+        if self.column in TEXT_COLUMNS:
+            s, q = str(v), self.value
+            if self.op == "포함":
+                return wildcard_match(q, s)
+            if self.op == "미포함":
+                return not wildcard_match(q, s)
+            if self.op == "같음":
+                return wildcard_match(q, s, whole=True)
+            if self.op == "다름":
+                return not wildcard_match(q, s, whole=True)
+            if self.op == "시작":
+                return wildcard_match(q.rstrip("*") + "*", s, whole=True)
+            if self.op == "끝":
+                return wildcard_match("*" + q.lstrip("*"), s, whole=True)
+            return True
+        q = _num(self.value)
+        if q is None:
+            return True
+        x = float(v)
+        if not math.isfinite(x):
+            return False
+        return {">=": x >= q, ">": x > q, "<=": x <= q, "<": x < q,
+                "=": math.isclose(x, q, rel_tol=1e-9, abs_tol=1e-12),
+                "≠": not math.isclose(x, q, rel_tol=1e-9, abs_tol=1e-12)
+                }[self.op]
+
+
+def keep_row(row: PairResult, search: str = "",
+             filters: tuple[RowFilter, ...] | list[RowFilter] = ()) -> bool:
+    """검색어(X·Y 어느 쪽이든 와일드카드로 맞으면)와 열 필터 전부(AND)."""
+    if search.strip() and not (wildcard_match(search, row.x)
+                               or wildcard_match(search, row.y)):
+        return False
+    return all(f.test(row) for f in filters if f.valid())

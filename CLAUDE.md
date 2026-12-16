@@ -446,6 +446,12 @@ xy쌍마다 한 줄(`FIT_ALL_COLOR`)이다(`_pool_fit_inputs`). 선 색은 그�
   만든 상관이 맨 위를 차지한다. p는 `scipy.special.stdtr`(scikit-learn이 이미 싣는다).
 - 계산은 워커, 그리기는 UI 스레드. [적용]·제외·그룹 변경은 dirty만(지연 계산 규약).
   [탐색에서 열기]는 `ExploreTab.show_spec`으로 축·점·회귀선을 넘긴다.
+- 결과 거르기는 `correlation.keep_row` 하나 — 검색어는 X·Y 어느 쪽이든 `*`·`?`
+  와일드카드(`wildcard_match`, 어디든 포함), 열 필터는 `RowFilter`(글자 열 `TEXT_OPS`,
+  숫자 열 `NUM_OPS`)를 AND로. [결과 복사]는 **보이는 줄**만 화면 순서대로 낸다.
+- 점의 그룹·색은 공용 [그룹] 절이 그대로 정한다(이 탭 전용 스타일은 없다). 그룹 변경은
+  dirty만 — [스크리닝]을 다시 누르면 보던 (X, Y) 줄을 다시 고른다. [회귀선] 콤보는
+  '전체 하나'(표 R²와 같은 맞춤)·'범례(그룹)마다'.
 
 ### legend (`mpl_renderer.place_legend`)
 

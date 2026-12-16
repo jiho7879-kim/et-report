@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
     QComboBox,
+    QHBoxLayout,
     QHeaderView,
     QLabel,
     QLineEdit,
@@ -82,10 +83,15 @@ class CorrelationTab(StaleMixin, QWidget):
         lay.setSpacing(8)
 
         self.ed_filter = QLineEdit()
-        self.ed_filter.setPlaceholderText("결과에서 item 이름으로 거르기")
+        self.ed_filter.setPlaceholderText(
+            "item 이름으로 거르기 — * 와일드카드 (예: AA*S*)")
+        self.ed_filter.setToolTip(
+            "X·Y 어느 쪽이든 맞으면 남깁니다. * = 아무 글자, ? = 한 글자.\n"
+            "AA*S* → AA 뒤 어딘가에 S가 있는 이름 (대소문자 무시)")
         self.ed_filter.setClearButtonEnabled(True)
         self.ed_filter.textChanged.connect(self._apply_filter)
         lay.addWidget(self.ed_filter)
+        lay.addLayout(self._filter_bar())
 
         self.table = QTableWidget(0, len(HEADERS))
         self.table.setHorizontalHeaderLabels(list(HEADERS))
@@ -182,9 +188,19 @@ class CorrelationTab(StaleMixin, QWidget):
         self.chk_linked.toggled.connect(self.mark_stale)
         card.body.addWidget(self.chk_linked)
 
+        self.cmb_fit = QComboBox()
+        self.cmb_fit.addItems(["전체 하나", "범례(그룹)마다"])
+        self.cmb_fit.setToolTip(
+            "전체 하나 — 보이는 점 전체로 한 줄(표의 R²와 같은 맞춤)\n"
+            "범례(그룹)마다 — 그룹마다 그룹 색 톤으로 한 줄씩")
+        on_combo(self.cmb_fit, self._redraw_current)
+        card.body.addWidget(row("회귀선", self.cmb_fit, stretch_at=1))
+
         hint = QLabel("로그 축 item(로그 패턴)은 log10 공간에서 맞춥니다 —\n"
                       "그림 위 R²와 같은 값입니다.\n"
-                      "제외·이상치 필터·숨긴 그룹은 빠집니다.")
+                      "제외·이상치 필터·숨긴 그룹은 빠집니다.\n"
+                      "점의 그룹·색·심볼은 아래 [그룹] 절에서 고칩니다\n"
+                      "(바꾼 뒤 [스크리닝] — 숨긴 그룹은 표에서도 빠집니다).")
         hint.setObjectName("hint")
         hint.setWordWrap(True)
         card.body.addWidget(hint)
@@ -239,6 +255,7 @@ class CorrelationTab(StaleMixin, QWidget):
                           always=lambda: self.btn_run.setEnabled(True))
 
     def _done(self, res: corr.ScreenResult) -> None:
+        keep = self.current()            # 다시 계산해도 보던 쌍을 그대로 고른다
         self.result = res
         self._fill_table()
         what = (f"{res.target} vs 나머지" if res.target else "모든 쌍")
@@ -251,7 +268,7 @@ class CorrelationTab(StaleMixin, QWidget):
         self.btn_copy.setEnabled(has)
         self.btn_explore.setEnabled(has)
         if has:
-            self.table.selectRow(0)
+            self._select_pair(keep)
         else:
             self.empty.setText("맞출 수 있는 쌍이 없습니다\n" + "\n".join(res.notes))
             self.body.setCurrentWidget(self.empty)
@@ -284,13 +301,117 @@ class CorrelationTab(StaleMixin, QWidget):
         t.resizeColumnsToContents()
         self._apply_filter(self.ed_filter.text())
 
-    def _apply_filter(self, text: str) -> None:
-        needle = text.strip().lower()
+    # ── 거르기 — 검색어(와일드카드) + 열 필터(AND) ────────────
+    def _filter_bar(self) -> QHBoxLayout:
+        """[열 ▾][연산 ▾][값][＋ 필터] 그리고 걸려 있는 필터 칩(✕로 뺀다)."""
+        self.filters: list[corr.RowFilter] = []
+        bar = QHBoxLayout()
+        bar.setContentsMargins(0, 0, 0, 0)
+        bar.setSpacing(6)
+        self.cmb_fcol = QComboBox()
+        self.cmb_fcol.addItems(list(corr.FILTER_COLUMNS))
+        self.cmb_fcol.setToolTip("거를 열 — |r|은 r의 절댓값")
+        self.cmb_fop = QComboBox()
+        self.ed_fval = QLineEdit()
+        self.ed_fval.setPlaceholderText("값")
+        self.ed_fval.setMaximumWidth(140)
+        self.ed_fval.returnPressed.connect(self._add_filter)
+        self.btn_fadd = GhostButton("＋ 필터")
+        self.btn_fadd.setToolTip("조건을 더합니다 — 여러 개면 전부 맞는 줄만(AND)")
+        self.btn_fadd.clicked.connect(self._add_filter)
+        on_combo(self.cmb_fcol, self._sync_ops, delay=0)
+        self._sync_ops()
+        for w in (QLabel("열 필터"), self.cmb_fcol, self.cmb_fop, self.ed_fval,
+                  self.btn_fadd):
+            bar.addWidget(w)
+        self.chips = QHBoxLayout()
+        self.chips.setContentsMargins(0, 0, 0, 0)
+        self.chips.setSpacing(4)
+        bar.addLayout(self.chips)
+        bar.addStretch(1)
+        self.lbl_shown = QLabel()
+        self.lbl_shown.setObjectName("hint")
+        bar.addWidget(self.lbl_shown)
+        return bar
+
+    def _sync_ops(self) -> None:
+        """글자 열은 포함·같음…, 숫자 열은 부등호."""
+        col = self.cmb_fcol.currentText()
+        ops = corr.TEXT_OPS if col in corr.TEXT_COLUMNS else corr.NUM_OPS
+        self.cmb_fop.clear()
+        self.cmb_fop.addItems(list(ops))
+        self.ed_fval.setPlaceholderText(
+            "이름 (* 가능)" if col in corr.TEXT_COLUMNS else "숫자 (1e-3 가능)")
+
+    def add_filter(self, column: str, op: str, value: str) -> bool:
+        f = corr.RowFilter(column, op, value.strip())
+        if not f.valid() or f in self.filters:
+            return False
+        self.filters.append(f)
+        btn = GhostButton(f"{f.label()}  ✕")
+        btn.setToolTip("눌러서 이 필터를 뺍니다")
+        btn.clicked.connect(lambda _=False, f=f, b=btn: self._drop_filter(f, b))
+        self.chips.addWidget(btn)
+        self._apply_filter()
+        return True
+
+    def _add_filter(self) -> None:
+        if self.add_filter(self.cmb_fcol.currentText(),
+                           self.cmb_fop.currentText(), self.ed_fval.text()):
+            self.ed_fval.clear()
+        else:
+            self.ed_fval.selectAll()
+
+    def _drop_filter(self, f: corr.RowFilter, btn) -> None:
+        if f in self.filters:
+            self.filters.remove(f)
+        from etreport.ui.tabs.common import detach
+        detach(btn)
+        self._apply_filter()
+
+    def clear_filters(self) -> None:
+        self.filters.clear()
+        from etreport.ui.tabs.common import detach
+        while self.chips.count():
+            w = self.chips.takeAt(0).widget()
+            if w is not None:
+                detach(w)
+        self._apply_filter()
+
+    def _apply_filter(self, *_args) -> None:
+        res = self.result
+        search = self.ed_filter.text()
+        shown = 0
         for r in range(self.table.rowCount()):
-            hit = not needle or any(
-                needle in (self.table.item(r, c).text().lower())
-                for c in (1, 2) if self.table.item(r, c) is not None)
+            item = self.table.item(r, 0)
+            i = item.data(_IDX) if item is not None else None
+            hit = (res is not None and isinstance(i, int)
+                   and corr.keep_row(res.rows[i], search, self.filters))
             self.table.setRowHidden(r, not hit)
+            shown += bool(hit)
+        # 보던 줄이 걸러져 사라졌으면 남은 첫 줄로 — 숨은 쌍의 그림이 남지 않게
+        sel = self.table.selectionModel().selectedRows()
+        if res is not None and shown and (not sel or self.table.isRowHidden(sel[0].row())):
+            self._select_pair(None)
+        total = self.table.rowCount()
+        self.lbl_shown.setText(f"{shown:,} / {total:,}줄" if total and shown != total
+                               else "")
+
+    def _select_pair(self, keep: corr.PairResult | None) -> None:
+        """같은 (X, Y) 줄이 보이면 그것을, 아니면 보이는 첫 줄을 고른다."""
+        first = None
+        for r in range(self.table.rowCount()):
+            if self.table.isRowHidden(r):
+                continue
+            i = self.table.item(r, 0).data(_IDX)
+            row = self.result.rows[i]
+            if first is None:
+                first = r
+            if keep is not None and (row.x, row.y) == (keep.x, keep.y):
+                self.table.selectRow(r)
+                return
+        if first is not None:
+            self.table.selectRow(first)
 
     def current(self) -> corr.PairResult | None:
         res = self.result
@@ -302,6 +423,12 @@ class CorrelationTab(StaleMixin, QWidget):
         return res.rows[i] if isinstance(i, int) and 0 <= i < len(res.rows) else None
 
     # ── 그리기 ───────────────────────────────────────────────
+    def spec_for(self, f: corr.PairResult):
+        spec = corr.plot_spec(f, self.result.mode)
+        if self.cmb_fit.currentIndex() == 1:
+            spec.fit_scope = "group"
+        return spec
+
     def _row_selected(self) -> None:
         f = self.current()
         if f is None or self.result is None:
@@ -309,18 +436,33 @@ class CorrelationTab(StaleMixin, QWidget):
         self.body.setCurrentWidget(self.canvas)
         QApplication.setOverrideCursor(Qt.WaitCursor)
         try:
-            self.canvas.draw_spec(corr.plot_spec(f, self.result.mode))
+            self.canvas.draw_spec(self.spec_for(f))
         finally:
             QApplication.restoreOverrideCursor()
+
+    def _redraw_current(self) -> None:
+        """그림 설정(회귀선 범위)만 바뀜 — 계산은 그대로, 보던 그림만 다시."""
+        self._row_selected()
 
     def _open_explore(self) -> None:
         f = self.current()
         if f is not None and self.result is not None and self.on_open:
-            self.on_open(corr.plot_spec(f, self.result.mode))
+            self.on_open(self.spec_for(f))
 
     def _copy(self) -> None:
         if not self.result:
             return
-        QApplication.clipboard().setText(corr.to_tsv(self.result))
+        rows = self.visible_rows()
+        QApplication.clipboard().setText(corr.to_tsv(self.result, rows))
         from etreport.ui.widgets.toast import toast
-        toast(self, f"결과 {len(self.result.rows):,}줄을 복사했습니다")
+        toast(self, f"결과 {len(rows):,}줄을 복사했습니다(보이는 순서·거른 결과)")
+
+    def visible_rows(self) -> list[corr.PairResult]:
+        """화면에 보이는 줄 — 정렬 순서 그대로, 거른 줄은 빼고."""
+        if not self.result:
+            return []
+        out = []
+        for r in range(self.table.rowCount()):
+            if not self.table.isRowHidden(r):
+                out.append(self.result.rows[self.table.item(r, 0).data(_IDX)])
+        return out
