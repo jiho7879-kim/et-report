@@ -37,6 +37,7 @@ from etreport.ui.actionbar import ActionBar
 from etreport.ui.inspector import InspectorPanel
 from etreport.ui.source_rail import RAIL_WIDTH, SourceRail
 from etreport.ui.tabs.common import pick_sheet as _pick_sheet
+from etreport.ui.tabs.correlation import CorrelationTab
 from etreport.ui.tabs.explore import ExploreTab
 from etreport.ui.tabs.report import ReportTab
 from etreport.ui.tabs.summary import SummaryTab
@@ -90,9 +91,12 @@ class AnalysisWorkspace(QWidget):
         self.tab_explore = ExploreTab(state, bus)
         self.tab_summary = SummaryTab(state, bus)
         self.tab_report = ReportTab(state, bus)
+        self.tab_corr = CorrelationTab(state, bus)
+        self.tab_corr.on_open = self._open_in_explore
         self.tabs.addTab(self.tab_explore, "탐색")
         self.tabs.addTab(self.tab_summary, "요약")
         self.tabs.addTab(self.tab_report, "리포트 구성")
+        self.tabs.addTab(self.tab_corr, "회귀 스크리닝")
         body.addWidget(self.tabs, 1)
 
         self.inspector = InspectorPanel()
@@ -135,7 +139,13 @@ class AnalysisWorkspace(QWidget):
 
     def tab_widgets(self) -> list[QWidget]:
         """탭 순서대로 — 액션바·인스펙터 페이지 번호가 이 순서를 따른다."""
-        return [self.tab_explore, self.tab_summary, self.tab_report]
+        return [self.tab_explore, self.tab_summary, self.tab_report,
+                self.tab_corr]
+
+    def _open_in_explore(self, spec) -> None:
+        """회귀 스크리닝의 한 줄을 탐색 탭으로 — 점 제외·리포트 추가는 거기서."""
+        self.tab_explore.show_spec(spec)
+        self.tabs.setCurrentWidget(self.tab_explore)
 
     # ── 인스펙터 공용 [보기] ─────────────────────────────────
     def _build_view_section(self) -> ChromeSection:

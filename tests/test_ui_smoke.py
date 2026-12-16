@@ -37,9 +37,9 @@ def win(qapp, appdata):
 
 
 def test_window_builds_all_tabs(win):
-    assert win.anal_ws.tabs.count() == 3
-    assert [win.anal_ws.tabs.tabText(i) for i in range(3)] == [
-        "탐색", "요약", "리포트 구성"]
+    assert win.anal_ws.tabs.count() == 4
+    assert [win.anal_ws.tabs.tabText(i) for i in range(4)] == [
+        "탐색", "요약", "리포트 구성", "회귀 스크리닝"]
 
 
 def test_explore_draws_demo_data(win):

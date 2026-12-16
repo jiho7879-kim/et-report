@@ -33,6 +33,10 @@ def _agg_expr(agg: str, alias: str) -> pl.Expr:
     return pl.col(alias).std(ddof=1)
 
 
+#: 바깥에서 같은 집계 식을 쓸 때(회귀 스크리닝 — `model/correlation.py`)
+agg_expr = _agg_expr
+
+
 def wafer_stats(data: pl.DataFrame, excluded: set[str],
                 aliases: list[str], agg: str = "avg") -> WaferStats:
     """wafer별 평균·중앙값 또는 표본표준편차(n-1)를 한 번에 계산."""
