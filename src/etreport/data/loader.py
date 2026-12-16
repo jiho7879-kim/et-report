@@ -257,6 +257,34 @@ def apply_manual_groups(df: pl.DataFrame,
     return df.with_columns(expr.alias("gid"))
 
 
+#: `key_groups`에서 '그룹이 없는 나머지 점 전부'를 뜻하는 키
+KEY_GROUP_REST = "*"
+
+
+def apply_key_groups(df: pl.DataFrame, groups: dict[str, str]) -> pl.DataFrame:
+    """plot에서 고른 측정점의 그룹(`state.key_groups`, key → gid)을 붙인다.
+
+    wafer 단위 배정(`apply_manual_groups`)보다 **뒤에** 건다 — 점을 골라 지정한
+    쪽이 더 구체적이다. 키가 프레임에 없으면(다른 lot만 읽었을 때) 그냥 지나간다.
+    `KEY_GROUP_REST`는 그룹이 없는 점 전부의 그룹이다(먼저 걸고 고른 점이 덮는다).
+    """
+    if df is None or not groups or "gid" not in df.columns:
+        return df
+    rest = groups.get(KEY_GROUP_REST)
+    if rest is not None:          # 그룹이 없던 점 → '나머지'(지정 때 그룹이 없었던 점)
+        df = df.with_columns(
+            pl.when(pl.col("gid").fill_null("") == "").then(pl.lit(rest))
+            .otherwise(pl.col("gid")).alias("gid"))
+    picked = {k: v for k, v in groups.items() if k != KEY_GROUP_REST}
+    if not picked:
+        return df
+    keys = pl.DataFrame({"key": list(picked), "__kg": list(picked.values())},
+                        schema={"key": pl.Utf8, "__kg": pl.Utf8})
+    return (df.join(keys, on="key", how="left", maintain_order="left")
+            .with_columns(pl.coalesce("__kg", "gid").alias("gid"))
+            .drop("__kg"))
+
+
 def wafer_index_from_frame(df: pl.DataFrame) -> pl.DataFrame:
     """이미 읽어 둔 분석 프레임 → (lot, wafer, step, temp, site, n)."""
     cols = ["lot", "wafer"]
@@ -462,6 +490,7 @@ def load_state(state: AppState, db_path: str, table: str | None = None,
     # 손으로 배정한 그룹은 [적용]으로 DB를 다시 읽어도 살아남는다. 실험 조건
     # 배정보다 뒤에 걸어 사용자가 직접 고른 쪽이 이기게 한다.
     state.data = apply_manual_groups(state.data, state.manual_groups)
+    state.data = apply_key_groups(state.data, state.key_groups)
     state.data = reattach_sources(state.data, state)
 
     items = value_items(state)
@@ -722,7 +751,7 @@ def merge_split_styles(state: AppState) -> list:
         if old is not None:
             g.name, g.color, g.symbol, g.size, g.visible, g.fit = (
                 old.name, old.color, old.symbol, old.size, old.visible, old.fit)
-    used = set(state.manual_groups.values())
+    used = set(state.manual_groups.values()) | set(state.key_groups.values())
     out = fresh + [g for g in keep.values() if g.gid in used]
     return sorted(out, key=lambda g: pos.get(g.gid, len(pos)))   # 안정 정렬
 

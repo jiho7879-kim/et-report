@@ -87,6 +87,7 @@ class ExploreTab(StaleMixin, QWidget):
         # 캔버스와 빈 상태를 겹쳐 두고 갈아 끼운다 — 아무것도 안 물린 상태에서
         # 빈 회색 캔버스만 보이면 무엇을 눌러야 하는지 알 수 없다(설계 §0 G).
         self.canvas = PlotCanvas(state)
+        self.canvas.bus = bus
         self.canvas.on_pick = self._pick
         self.canvas.on_box = self._pick_many
         self.empty = QLabel()

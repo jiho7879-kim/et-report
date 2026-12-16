@@ -671,6 +671,7 @@ class ReportTab(StaleMixin, QWidget):
                     cap.setObjectName("slotTitle")
                     box.body.addWidget(cap)
                     cv = PlotCanvas(st, mini=True)
+                    cv.bus = self.bus
                     if self.chk_pick.isChecked():
                         cv.on_pick = (lambda k, s=spec:
                                       self._pick_point(k, s))

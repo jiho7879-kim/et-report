@@ -329,13 +329,18 @@ class GroupDialog(QDialog):
         st = self.state
         if lots is None:
             st.manual_groups.clear()
+            st.key_groups.clear()
             st.groups = []
             self._clear_frame_gid(None)
             return 0
         scope = set(lots)
         for k in [k for k in st.manual_groups if k[0] in scope]:
             del st.manual_groups[k]
-        still_used = set(st.manual_groups.values())
+        if st.key_groups and st.data is not None:   # 고른 점 그룹도 그 lot 것만
+            gone = set(st.data.filter(pl.col("lot").is_in(list(scope)))["key"])
+            for k in [k for k in st.key_groups if k in gone]:
+                del st.key_groups[k]
+        still_used = set(st.manual_groups.values()) | set(st.key_groups.values())
         st.groups = [g for g in st.groups if g.gid in still_used]
         self._clear_frame_gid(scope)
         return len(st.groups)
@@ -392,7 +397,7 @@ class GroupDialog(QDialog):
             st.manual_groups[(lot, wf, None, None, None)] = gid
         # 남아 있던 그룹과 합쳐 **split이 정한 순서**로 다시 세운다. 자동 배정한
         # 그룹은 스타일도 split의 것을 쓴다(색·심볼 규칙을 두 곳에 두지 않는다).
-        used = set(st.manual_groups.values())
+        used = set(st.manual_groups.values()) | set(st.key_groups.values())
         keep = [g for g in st.groups if g.gid in used
                 and g.gid not in {s.gid for s in styles}]
         st.groups = [*keep, *[g for g in styles if g.gid in used]]
@@ -453,6 +458,7 @@ class GroupDialog(QDialog):
         self._load_index()
         if changed:
             self.state.manual_groups.clear()   # 이전 DB의 배정은 무의미하다
+            self.state.key_groups.clear()
             n = self.auto_group()
             self.lbl_auto.setText(f"새 DB 기준 {n}개 그룹" if n else "")
         self._lookup()
@@ -610,6 +616,8 @@ class GroupDialog(QDialog):
                 .otherwise(pl.col("gid")).alias("gid"))
         for key in [k for k, v in st.manual_groups.items() if v == g.gid]:
             del st.manual_groups[key]            # 배정 기록도 함께 지운다
+        for key in [k for k, v in st.key_groups.items() if v == g.gid]:
+            del st.key_groups[key]
         st.groups.remove(g)
         self._fill_groups()
 
