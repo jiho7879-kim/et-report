@@ -402,7 +402,7 @@ PPT(`deckbuild._plot_data`, deckbuild.py:40)가 각각 `{gid: DataFrame}`을 만
   있다 — 그래서 `compat.ROLE_ALIASES`가 있다), `key` 충돌(제외 사이드카는 DB 경로별로
   저장된다), 적재 로그 이중화까지 번진다. **같은 DB에 이어 적재하면 되는 문제**이고,
   적재가 이미 `key_hash` ANTI JOIN으로 중복을 막으므로 우선순위는 낮다.
-- ~~CLAUDE.md 반영~~ — 구현과 함께 마쳤다. `ET-Report-Tool-사양.md`의 절 번호
+- ~~CLAUDE.md 반영~~ — 구현과 함께 마쳤다. `ET-Report-Tool-spec.md`의 절 번호
   부여는 아직 안 했다(코드 주석은 `§9.2`로 참조하고 있다).
 - 데모 데이터는 이미 멀티 lot 함정을 갖고 있었다 — lot 4개(PA123·PA124·PB331·PC777)에
   wafer 수가 25/8/6장으로 갈리고 PB331에는 `BVox`가 없다. 커버리지 표를 눈으로 보기에

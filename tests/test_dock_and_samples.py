@@ -124,7 +124,7 @@ def test_csv_fallback_when_excel_is_missing(tmp_path):
     for p in made:
         assert p.suffix == ".csv"                        # 이 환경엔 xlwings 없음
         assert p.read_bytes()[:3] == b"\xef\xbb\xbf"     # 엑셀 한글 BOM
-        assert (p.parent / f"{p.stem}_설명.csv").exists()
+        assert (p.parent / f"{p.stem}_desc.csv").exists()
 
 
 def test_single_file_bundle_falls_back_to_csv(tmp_path):

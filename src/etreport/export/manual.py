@@ -7,7 +7,7 @@ Qt의 `QPdfWriter`로 직접 그린다(외부 의존성 없이 한글이 그대�
 색은 화면과 같은 토큰(`ui/theme.TOKENS`)에서 가져온다. 설명서만 옛 팔레트로
 남아 화면과 따로 노는 일을 막기 위해서다.
 
-만들어진 PDF는 `assets/manual/ET_Report_사용설명서.pdf`로 패키지에 함께
+만들어진 PDF는 `assets/manual/ET_Report_manual.pdf`로 패키지에 함께
 배포되고, [도움말] → [사용 설명서](F1)가 바로 연다.
 """
 from __future__ import annotations
@@ -48,7 +48,7 @@ def manual_path() -> Path:
     (`tools/make_manual.py`)도 이 함수를 쓰므로, 없으면 소스 트리 자리를 돌려준다.
     """
     from etreport import resources
-    return resources.path("assets/manual/ET_Report_사용설명서.pdf")
+    return resources.path("assets/manual/ET_Report_manual.pdf")
 
 
 def sections(shots: dict[str, Path] | None = None) -> list[Section]:

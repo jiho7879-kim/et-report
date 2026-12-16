@@ -208,7 +208,7 @@ def save_all(out_dir: str | Path, single_file: bool = True) -> list[Path]:
 
     엑셀이 있으면 `sample_templates.xlsx` 하나에
     `리포메터 / 리포메터 설명 / plot 템플릿 / plot 템플릿 설명 …` 시트로 넣는다.
-    Excel이 없으면 종류별 CSV + `_설명.csv`로 떨어진다(시트가 없으므로).
+    Excel이 없으면 종류별 CSV + `_desc.csv`로 떨어진다(시트가 없으므로).
     """
     out = Path(out_dir)
     if single_file:
@@ -263,7 +263,7 @@ def _write_xlsx(sample: Sample, path: Path) -> None:
 def _write_csv(sample: Sample, out_dir: Path) -> Path:
     """CSV 폴백 — 본문과 설명을 나란히 둔다. BOM을 붙여 엑셀에서 한글이 깨지지 않게."""
     data_path = out_dir / f"sample_{sample.key}.csv"
-    desc_path = out_dir / f"sample_{sample.key}_설명.csv"
+    desc_path = out_dir / f"sample_{sample.key}_desc.csv"
     for df, p in ((sample.data, data_path), (sample.desc, desc_path)):
         with open(p, "wb") as f:
             f.write(b"\xef\xbb\xbf")
