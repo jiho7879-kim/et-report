@@ -22,6 +22,8 @@ from PySide6.QtWidgets import (
 )
 
 from etreport.model.specs import (
+    FIT_SCOPE_LABELS,
+    FIT_SCOPES,
     GEOM_COLUMNS,
     PLOT_TYPE_LABELS,
     PLOT_TYPES,
@@ -35,6 +37,7 @@ from etreport.ui.widgets.cards import ChromeSection, GhostButton, row
 from etreport.ui.widgets.page_strip import PageStrip
 from etreport.ui.widgets.plot_canvas import PlotCanvas
 from etreport.ui.widgets.slot_grid import SlotFrame, swap_slots
+from etreport.ui.widgets.toast import toast
 from etreport.ui.widgets.worker import run_in_background
 
 #: 예전 이름 — 이 모듈의 섹션 위젯은 cards.ChromeSection 하나로 합쳤다.
@@ -244,6 +247,20 @@ class ReportTab(StaleMixin, QWidget):
         w = QWidget()
         w.setLayout(h)
         self.slot_card.body.addWidget(w)
+        self.cmb_fit_scope = QComboBox()
+        for lab in FIT_SCOPE_LABELS:
+            self.cmb_fit_scope.addItem(f"회귀선: {lab}")
+        self.cmb_fit_scope.setToolTip(
+            "범례(그룹)마다 — 그룹마다 한 줄, 그룹 색으로\n"
+            "전체 하나 — 범례와 상관없이 보이는 점 전체로 한 줄")
+        on_combo(self.cmb_fit_scope, self._slot_edited)
+        self.slot_card.body.addWidget(self.cmb_fit_scope)
+        self.btn_fit_all = GhostButton("회귀선 설정을 전 슬롯에")
+        self.btn_fit_all.setToolTip(
+            "이 슬롯의 회귀선 설정(켜기·R²·수식·범위)을 모든 페이지의\n"
+            "모든 산점도 슬롯에 똑같이 적용합니다.")
+        self.btn_fit_all.clicked.connect(self._fit_to_all)
+        self.slot_card.body.addWidget(self.btn_fit_all)
         # 축 범위 — 적은 칸만 고정하고 빈칸은 자동이다(한쪽만 적어도 된다)
         self.ed_range: dict[str, QLineEdit] = {}
         for axis in ("x", "y"):
@@ -402,7 +419,32 @@ class ReportTab(StaleMixin, QWidget):
         spec.fit = self.chk_fit.isChecked()
         spec.fit_r2 = self.chk_r2.isChecked()
         spec.fit_eq = self.chk_eq.isChecked()
+        spec.fit_scope = FIT_SCOPES[max(0, self.cmb_fit_scope.currentIndex())]
         self._sync_fit_enabled(spec)
+
+    def _fit_to_all(self) -> int:
+        """고른 슬롯의 회귀선 설정을 모든 산점도 슬롯에. 바뀐 슬롯 수 반환.
+
+        고른 슬롯이 비어 있으면 인스펙터에 지금 보이는 값을 쓴다.
+        """
+        from etreport.model.specs import PlotSpec, copy_fit
+        st = self.state
+        if st.report is None:
+            return 0
+        src = self._current_slot()
+        if src is None or src.type == "table":
+            src = PlotSpec()
+            self._read_fit(src)
+        n = 0
+        for page in st.report.pages:
+            for spec in page.slots:
+                if spec is not None and spec.type == "scatter":
+                    copy_fit(src, spec)
+                    n += 1
+        if n:
+            self.bus.report_changed.emit()
+            toast(self, f"회귀선 설정을 산점도 슬롯 {n}개에 적용했습니다")
+        return n
 
     def _sync_fit_enabled(self, spec) -> None:
         """산점도 슬롯에서만 뜻이 있다(빈 슬롯은 고른 종류로 본다)."""
@@ -410,8 +452,9 @@ class ReportTab(StaleMixin, QWidget):
             self.cmb_type.currentData() or "scatter")
         on = typ == "scatter"
         self.chk_fit.setEnabled(on)
-        for chk in (self.chk_r2, self.chk_eq):
-            chk.setEnabled(on and self.chk_fit.isChecked())
+        for w in (self.chk_r2, self.chk_eq, self.cmb_fit_scope):
+            w.setEnabled(on and self.chk_fit.isChecked())
+        self.btn_fit_all.setEnabled(self.state.report is not None)
 
     def _read_axes(self, spec) -> None:
         """X 스케일과 범위 칸을 spec에 옮긴다 — 한 칸이라도 적으면 수동 범위."""
@@ -476,6 +519,11 @@ class ReportTab(StaleMixin, QWidget):
             chk.blockSignals(True)
             chk.setChecked(val)
             chk.blockSignals(False)
+        self.cmb_fit_scope.blockSignals(True)
+        self.cmb_fit_scope.setCurrentIndex(
+            FIT_SCOPES.index(spec.fit_scope)
+            if spec is not None and spec.fit_scope in FIT_SCOPES else 0)
+        self.cmb_fit_scope.blockSignals(False)
         self._sync_fit_enabled(spec)
         self.slot_card.setTitle(
             f"슬롯 {idx + 1}" if spec else f"슬롯 {idx + 1} (비어 있음)")

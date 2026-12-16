@@ -119,9 +119,10 @@ def plot_sample() -> Sample:
          "비움=SPECLOW/SPECHIGH(기존). global=FFG/FSG/SSG/SFG, "
          "functional=FF/SS/SF/FS — 같은 corner의 x·y 값을 짝지은 네 점을 이은 사각 규격 창"),
         ("fit", "회귀선 (선택, 산점도)", "line,r2,eq",
-         "비움=없음. line=그룹마다 1차 회귀선, r2를 더하면 R², eq를 더하면 회귀식을 "
-         "그림 왼쪽 위에 적는다. 로그 축이면 log10 공간에서 맞춘다. "
-         "그룹별 켜고 끄기는 화면 [그룹] 절의 '회귀선' 체크"),
+         "비움=없음. line=그룹마다 1차 회귀선, all을 더하면 그룹과 상관없이 전체 "
+         "점으로 한 줄, r2를 더하면 R², eq를 더하면 회귀식을 그림 왼쪽 위에 "
+         "적는다. 로그 축이면 log10 공간에서 맞춘다. 그룹별 켜고 끄기는 화면 "
+         "[그룹] 절의 '회귀선' 체크"),
         ("(trend)", "기하 trend 그리기", "Type=trend · x=W",
          "x에 W 또는 L을 적으면 리포메터의 WIDTH·LENGTH 값을 X축으로 쓴다. "
          "탐색 탭에서도 X에 W·L을 넣으면 자동으로 trend가 된다"),

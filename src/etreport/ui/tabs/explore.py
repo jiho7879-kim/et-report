@@ -24,6 +24,8 @@ from PySide6.QtWidgets import (
 
 from etreport.data.loader import item_columns
 from etreport.model.specs import (
+    FIT_SCOPE_LABELS,
+    FIT_SCOPES,
     GEOM_COLUMNS,
     PLOT_TYPE_LABELS,
     PLOT_TYPES,
@@ -227,6 +229,15 @@ class ExploreTab(StaleMixin, QWidget):
         w = QWidget()
         w.setLayout(h)
         card.body.addWidget(w)
+        self.cmb_fit_scope = QComboBox()
+        self.cmb_fit_scope.addItems(FIT_SCOPE_LABELS)
+        self.cmb_fit_scope.setToolTip(
+            "범례(그룹)마다 — 그룹마다 한 줄, 그룹 색으로\n"
+            "전체 하나 — 범례와 상관없이 보이는 점 전체로 한 줄")
+        self.cmb_fit_scope.setCurrentIndex(
+            FIT_SCOPES.index(ex.fit_scope) if ex.fit_scope in FIT_SCOPES else 0)
+        on_combo(self.cmb_fit_scope, self._fit_changed)
+        card.body.addWidget(row("선", self.cmb_fit_scope, stretch_at=1))
         self._sync_fit_enabled()
         return card
 
@@ -235,6 +246,7 @@ class ExploreTab(StaleMixin, QWidget):
         ex.fit = self.chk_fit.isChecked()
         ex.fit_r2 = self.chk_r2.isChecked()
         ex.fit_eq = self.chk_eq.isChecked()
+        ex.fit_scope = FIT_SCOPES[max(0, self.cmb_fit_scope.currentIndex())]
         self._sync_fit_enabled()
         self.mark_stale()
 
@@ -244,8 +256,8 @@ class ExploreTab(StaleMixin, QWidget):
             return
         scatter = self.state.explore.type == "scatter"
         self.chk_fit.setEnabled(scatter)
-        for chk in (self.chk_r2, self.chk_eq):
-            chk.setEnabled(scatter and self.chk_fit.isChecked())
+        for w in (self.chk_r2, self.chk_eq, self.cmb_fit_scope):
+            w.setEnabled(scatter and self.chk_fit.isChecked())
 
     def _scale_changed(self, axis: str) -> None:
         mode = ("auto", "log", "linear")[self.cmb_scale[axis].currentIndex()]

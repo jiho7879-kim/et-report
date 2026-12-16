@@ -12,7 +12,7 @@ import pytest
 
 from etreport.model.specs import GroupStyle, PlotSpec, fit_text, parse_fit
 from etreport.render import regression
-from etreport.render.mpl_renderer import FIT_GID, render
+from etreport.render.mpl_renderer import FIT_ALL_COLOR, FIT_GID, fit_color, render
 
 
 class _RF:
@@ -112,7 +112,8 @@ def test_one_line_per_group_and_labels():
     spec = PlotSpec(x="X", y="Y", fit=True, fit_r2=True, fit_eq=True)
     fig = render(spec, _data(), _styles(), _RF(), [], (5, 4))
     lines, texts = _fit_artists(fig)
-    assert [ln.get_color() for ln in lines] == ["#E69F00", "#56B4E9"]
+    assert [ln.get_color() for ln in lines] == [fit_color("#E69F00"),
+                                                fit_color("#56B4E9")]
     assert texts[0].startswith("A: y = 2·x") and "R² = 1.000" in texts[0]
     # 회귀선은 범례에 들어가지 않는다
     labels = fig.axes[0].get_legend_handles_labels()[1]
@@ -127,7 +128,7 @@ def test_group_toggle_and_hidden_group():
     assert len(lines) == 1 and texts == ["R² = 1.000"]   # 이름은 하나뿐이면 생략
     st[1].fit, st[0].visible = True, False
     lines, _ = _fit_artists(render(spec, _data(), st, _RF(), [], (5, 4)))
-    assert [ln.get_color() for ln in lines] == ["#56B4E9"]
+    assert [ln.get_color() for ln in lines] == [fit_color("#56B4E9")]
 
 
 def test_log_axis_line_is_straight_on_screen():
@@ -269,5 +270,78 @@ def test_demo_report_slot_draws_fit_and_inspector_follows(qapp, appdata,
         assert s0.fit_eq is False
         tab._select(2)
         assert not tab.chk_fit.isChecked()
+    finally:
+        w.close()
+
+
+# ── 후속 요청(2026-12-16): 전체 하나 · 전 슬롯 적용 · 시인성 ────────
+def test_fit_color_is_a_darker_shade_of_the_group_colour():
+    import colorsys
+
+    from matplotlib.colors import to_rgb
+    h0, l0, _ = colorsys.rgb_to_hls(*to_rgb("#E69F00"))
+    h1, l1, _ = colorsys.rgb_to_hls(*to_rgb(fit_color("#E69F00")))
+    assert h1 == pytest.approx(h0, abs=0.01) and l1 < l0 * 0.7
+
+
+def test_fit_line_has_white_halo():
+    spec = PlotSpec(x="X", y="Y", fit=True)
+    lines, _ = _fit_artists(render(spec, _data(), _styles(), _RF(), [], (5, 4)))
+    eff = lines[0].get_path_effects()
+    assert eff and eff[0]._gc.get("foreground") == "white"
+
+
+def test_scope_all_draws_one_line_over_every_visible_group():
+    st = _styles()
+    st[0].fit = st[1].fit = False          # 범례 체크와 상관없다
+    spec = PlotSpec(x="X", y="Y", fit=True, fit_r2=True, fit_scope="all")
+    fig = render(spec, _data(), st, _RF(), [], (5, 4))
+    lines, texts = _fit_artists(fig)
+    assert len(lines) == 1 and lines[0].get_color() == fit_color(FIT_ALL_COLOR)
+    d = _data()
+    want = regression.fit_line(np.r_[d["a"]["X"], d["b"]["X"]],
+                               np.r_[d["a"]["Y"], d["b"]["Y"]])
+    assert texts == [regression.r2_text(want)]
+    st[1].visible = False                  # 숨긴 그룹은 빠진다
+    _l, texts = _fit_artists(render(spec, _data(), st, _RF(), [], (5, 4)))
+    assert texts == ["R² = 1.000"]
+
+
+def test_scope_round_trip_in_template_text():
+    from etreport.model.specs import parse_fit_scope
+    s = PlotSpec(fit=True, fit_r2=True, fit_scope="all")
+    assert fit_text(s) == "line,all,r2"
+    assert parse_fit_scope(fit_text(s)) == "all"
+    assert parse_fit(fit_text(s)) == (True, True, False)
+    assert parse_fit_scope("line,r2") == "group"
+    assert parse_fit_scope(None) == "group"
+
+
+def test_report_fit_to_all_copies_settings(qapp, appdata, no_modal_dialogs):
+    from etreport import demo
+    from etreport.config.catalog import Catalog
+    from etreport.config.settings import Settings
+    from etreport.model.state import AppState
+    from etreport.ui.mainwindow import MainWindow
+
+    state = AppState()
+    demo.load_demo(state)
+    w = MainWindow(Settings.defaults(), Catalog(), state)
+    try:
+        tab = w.anal_ws.tab_report
+        tab.rebuild()
+        tab._select(0)
+        tab.cmb_fit_scope.setCurrentIndex(1)
+        tab._slot_edited()
+        assert state.report.pages[0].slots[0].fit_scope == "all"
+        n = tab._fit_to_all()
+        scatters = [s for p in state.report.pages for s in p.slots
+                    if s is not None and s.type == "scatter"]
+        assert n == len(scatters) > 2
+        assert all((s.fit, s.fit_r2, s.fit_eq, s.fit_scope)
+                   == (True, True, True, "all") for s in scatters)
+        others = [s for p in state.report.pages for s in p.slots
+                  if s is not None and s.type != "scatter"]
+        assert not any(s.fit for s in others)
     finally:
         w.close()

@@ -421,6 +421,10 @@ plot 종류는 `scatter · box · bar · trend` 넷이고 목록은 `model/specs
 lot 심볼 분화가 켜져도 그룹 하나에 선 하나. 선은 데이터 x 범위에만 긋는다(외삽
 없음). 회귀선·글자 아티스트는 `mpl_renderer.FIT_GID`로 표시하고 범례에 넣지 않는다.
 그림 안 `R²`는 mathtext(`R$^2$`)로 그린다 — 한글 폰트의 ²가 작아 `R'`로 읽혔다.
+`PlotSpec.fit_scope`가 `all`이면 그룹별 체크와 상관없이 **보이는 점 전체**로
+xy쌍마다 한 줄(`FIT_ALL_COLOR`)이다(`_pool_fit_inputs`). 선 색은 그룹 색이 아니라
+`fit_color()`(같은 색조의 어두운 톤) + 흰 halo — 점과 같은 색이면 선이 묻혔다.
+리포트 [회귀선 설정을 전 슬롯에]는 `specs.copy_fit`(`FIT_FIELDS`)로 옮긴다.
 
 ### 측정 조건 필터 (step · site · temp)
 

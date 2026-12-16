@@ -26,6 +26,7 @@ from etreport.model.specs import (
     ReportSpec,
     TableRowSpec,
     parse_fit,
+    parse_fit_scope,
 )
 
 PLOT_COLS = ["page", "x", "y", "order", "title1", "title2",
@@ -272,6 +273,7 @@ def build_report(t: Templates, report: str) -> ReportSpec:
                 )
                 (page.slots[idx].fit, page.slots[idx].fit_r2,
                  page.slots[idx].fit_eq) = parse_fit(r.get("fit"))
+                page.slots[idx].fit_scope = parse_fit_scope(r.get("fit"))
             if any(page.slots):
                 spec.pages.append(page)
 
