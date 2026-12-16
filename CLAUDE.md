@@ -118,6 +118,7 @@ myenv/bin/ruff check --fix .                        # 안전한 것만 자동 �
 | `test_ui_feature_requests.py` | 실험 조건 열이 범주 축으로 붙는다 · 빈 심볼 · 요약 표 복사(HTML: 병합·색 + TSV) |
 | `test_update.py` | 버전 원본 하나 · 태그/파일 이름 버전 읽기 · 가장 높은 릴리스 · API 주소로 받기 · HTML/LFS 거부 · `--as-version`·`--update-source`·`--check-update` |
 | `test_regression_line.py` | **회귀선** — 로그 축은 log10 공간 맞춤·그룹별 켜고 끄기·R²/식·집계 점·산점도 전용·템플릿 `fit` 열 |
+| `test_correlation.py` | **회귀 스크리닝** — 행렬곱 통계 = 쌍마다 맞춘 값 · 표 R² = 그림 R²(로그 공간·집계·숨긴 그룹) · 수식 재료 쌍 빼기 · 탭 흐름 |
 | `test_legend_chips.py` | **wafer legend 칩 격자** — 9개 이상·전부 wafer 이름이면 lot별 5열 번호 · 행 우선 순서 · 블록 겹침·잘림 없음 · 그 밖엔 예전 legend |
 | `test_extract_skip_empty.py` | 빈 청크 건너뛰기 · 날짜 프로브(GEN) · 청크 폭(개발자 모드) |
 | `test_bigset.py` (slow) | 실측 규모 성능·정확성 회귀 (`-s`로 단계별 시간 출력) |
@@ -320,7 +321,7 @@ UI 구조: 분석 화면은 **왼쪽 레일 + 탭 + 오른쪽 인스펙터 + 하
 | 자리 | 무엇이 들어가나 | 코드 |
 |---|---|---|
 | 왼쪽 레일 | **무엇을 보고 있나** — DB·템플릿·리포메터·lot·측정 조건·이상치·추가 소스 | `ui/source_rail.py`(`SourceRail`) |
-| 가운데 탭 | 측정면 하나 — 캔버스·표·슬라이드 | `ui/tabs/`(explore·summary·report) |
+| 가운데 탭 | 측정면 하나 — 캔버스·표·슬라이드 | `ui/tabs/`(explore·summary·report·correlation) |
 | 오른쪽 인스펙터 | **그것을 어떻게 보일까** — 축·집계·슬롯·그룹·보기 | `ui/inspector.py` |
 | 하단 액션바 | 왼쪽 끝=주 동작, 가운데=상태, 오른쪽 끝=결과 꺼내기 | `ui/actionbar.py` |
 
@@ -426,6 +427,24 @@ lot 심볼 분화가 켜져도 그룹 하나에 선 하나. 선은 데이터 x �
 xy쌍마다 한 줄(`FIT_ALL_COLOR`)이다(`_pool_fit_inputs`). 선 색은 그룹 색이 아니라
 `fit_color()`(같은 색조의 어두운 톤) + 흰 halo — 점과 같은 색이면 선이 묻혔다.
 리포트 [회귀선 설정을 전 슬롯에]는 `specs.copy_fit`(`FIT_FIELDS`)로 옮긴다.
+
+### 회귀 스크리닝 탭 (유의 인자 찾기)
+
+`ui/tabs/correlation.py`(화면) + `model/correlation.py`(계산, Qt 모름). 대상 Y를
+고르면 나머지 숫자 열 전부를 X로, 비우면 모든 쌍(`MAX_PAIR_COLUMNS` 300열까지)을
+1차 회귀로 맞춰 **R² 내림차순**(같으면 p)으로 줄 세우고, 줄을 고르면 그 산점도를
+회귀선 '전체 하나'로 그린다. 지켜야 할 것:
+- **표의 R² = 그림의 R²** — 맞춤 공간은 `ranges.resolve_log("auto", [item])`(로그 패턴
+  item은 log10, 0 이하 제외), 점은 `plot_frame()` = `active()`의 보이는 그룹, 집계 모드는
+  (gid, lot, wafer)마다 `aggregate.agg_expr`. 렌더러가 하는 것과 하나라도 다르면 갈린다.
+- 쌍마다 돌지 않는다 — X·Y 블록(`BLOCK_BYTES`)의 NULL 마스크 **행렬곱**으로 모든 쌍의
+  합을 한 번에 구한다(pairwise complete). 열 평균을 먼저 빼서 곱한다(자릿수 보존).
+- 대상 열은 **지금 값을 읽을 수 있는 것**만(`candidates`: 메모리·작업 세트·계측 열) —
+  DB에만 있는 item을 여기서 읽으면 큰 DB에서 수천 열이 메모리에 오른다.
+- 한쪽이 다른 쪽의 ADDP 수식 재료인 쌍(`formula_ancestors`)은 기본으로 뺀다 — 정의가
+  만든 상관이 맨 위를 차지한다. p는 `scipy.special.stdtr`(scikit-learn이 이미 싣는다).
+- 계산은 워커, 그리기는 UI 스레드. [적용]·제외·그룹 변경은 dirty만(지연 계산 규약).
+  [탐색에서 열기]는 `ExploreTab.show_spec`으로 축·점·회귀선을 넘긴다.
 
 ### legend (`mpl_renderer.place_legend`)
 
