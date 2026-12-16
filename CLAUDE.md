@@ -117,6 +117,7 @@ myenv/bin/ruff check --fix .                        # 안전한 것만 자동 �
 | `test_export_safety.py` | 적재 후 자동 [적용] 없음 · SBDF는 메모리 추정으로 미리 거부하지 않는다 · SBDF row group 스트리밍·상한 풀어 재시도 · CSV/parquet은 COPY 그대로 · 열이 많은 DB도 SQL 창·내보내기가 읽기 상한에 막히지 않는다 |
 | `test_ui_feature_requests.py` | 실험 조건 열이 범주 축으로 붙는다 · 빈 심볼 · 요약 표 복사(HTML: 병합·색 + TSV) |
 | `test_update.py` | 버전 원본 하나 · 태그/파일 이름 버전 읽기 · 가장 높은 릴리스 · API 주소로 받기 · HTML/LFS 거부 · `--as-version`·`--update-source`·`--check-update` |
+| `test_regression_line.py` | **회귀선** — 로그 축은 log10 공간 맞춤·그룹별 켜고 끄기·R²/식·집계 점·산점도 전용·템플릿 `fit` 열 |
 | `test_extract_skip_empty.py` | 빈 청크 건너뛰기 · 날짜 프로브(GEN) · 청크 폭(개발자 모드) |
 | `test_bigset.py` (slow) | 실측 규모 성능·정확성 회귀 (`-s`로 단계별 시간 출력) |
 
@@ -408,6 +409,18 @@ plot 종류는 `scatter · box · bar · trend` 넷이고 목록은 `model/specs
 상자가 하나씩 생긴다) — `choices()`와 `is_category()`가 같은 기준을 써야 한다.
 상자는 범주 자리마다 **그 자리에 값이 있는 그룹끼리만** 폭을 나눈다: 전체 그룹
 수로 나누면 그룹과 범주가 1:1일 때 상자가 눈금에서 비켜 그려진다.
+
+### 회귀선 (산점도)
+
+켜는 곳은 **plot**(`PlotSpec.fit·fit_r2·fit_eq` — 탐색 [회귀선] 카드·리포트 슬롯
+인스펙터·템플릿 선택 열 `fit`)이고, 어느 그룹에 그을지는 **그룹**
+(`GroupStyle.fit`, 기본 켬 — 공용 [그룹] 절의 '회귀선' 체크)이다. 계산은
+`render/regression.py` 하나 — **축이 log면 그 축의 log10 공간에서** 맞추고
+선을 원래 값으로 돌려 그린다(원래 값으로 맞추면 로그 축에서 곡선이 되고 R²가
+그림과 다른 것을 말한다). 0 이하 값은 그 로그 축에서 뺀다. 집계 모드면 집계 점,
+lot 심볼 분화가 켜져도 그룹 하나에 선 하나. 선은 데이터 x 범위에만 긋는다(외삽
+없음). 회귀선·글자 아티스트는 `mpl_renderer.FIT_GID`로 표시하고 범례에 넣지 않는다.
+그림 안 `R²`는 mathtext(`R$^2$`)로 그린다 — 한글 폰트의 ²가 작아 `R'`로 읽혔다.
 
 ### 측정 조건 필터 (step · site · temp)
 

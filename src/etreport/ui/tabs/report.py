@@ -223,6 +223,27 @@ class ReportTab(StaleMixin, QWidget):
         w = QWidget()
         w.setLayout(h)
         self.slot_card.body.addWidget(w)
+        # 회귀선 — 탐색 탭과 같은 세 값(PlotSpec.fit·fit_r2·fit_eq, 템플릿 `fit` 열).
+        # 어느 그룹에 그을지는 공용 [그룹] 절의 '회귀선' 체크가 정한다.
+        self.chk_fit = QCheckBox("회귀선")
+        self.chk_fit.setToolTip(
+            "이 슬롯에 그룹마다 1차 회귀선을 긋습니다(산점도 전용).\n"
+            "로그 축이면 log10 공간에서 맞춰 그림 위에서 직선이 됩니다.\n"
+            "그룹별 켜고 끄기는 [그룹] 절의 '회귀선' 체크.")
+        self.chk_r2 = QCheckBox("R²")
+        self.chk_r2.setToolTip("그림 왼쪽 위에 R²를 적습니다.")
+        self.chk_eq = QCheckBox("수식")
+        self.chk_eq.setToolTip("그림 왼쪽 위에 회귀식을 적습니다.\n"
+                               "로그 축이면 log(y) = a·log(x) + b (상용로그).")
+        h = QHBoxLayout()
+        h.setContentsMargins(0, 0, 0, 0)
+        for chk in (self.chk_fit, self.chk_r2, self.chk_eq):
+            chk.toggled.connect(self._slot_edited)
+            h.addWidget(chk)
+        h.addStretch(1)
+        w = QWidget()
+        w.setLayout(h)
+        self.slot_card.body.addWidget(w)
         # 축 범위 — 적은 칸만 고정하고 빈칸은 자동이다(한쪽만 적어도 된다)
         self.ed_range: dict[str, QLineEdit] = {}
         for axis in ("x", "y"):
@@ -302,6 +323,7 @@ class ReportTab(StaleMixin, QWidget):
         if spec is not None and spec.type != "table":
             spec.type = self.cmb_type.currentData() or "scatter"
             self.bus.report_changed.emit()      # dirty만 — [미리보기]가 그린다
+        self._sync_fit_enabled(spec)
 
     def _point_to_all(self) -> int:
         """점 표시 방식을 모든 페이지·모든 슬롯에 적용. 바뀐 슬롯 수 반환."""
@@ -349,6 +371,7 @@ class ReportTab(StaleMixin, QWidget):
             mode=POINT_MODES[i] if 0 <= i < len(POINT_MODES) else "site",
             logy_mode=("auto", "log", "linear")[self.cmb_log.currentIndex()])
         self._read_axes(spec)
+        self._read_fit(spec)
         st.report.pages[self.page_idx].slots[self.sel_slot] = spec
         self.bus.report_changed.emit()
         self.rebuild()
@@ -372,7 +395,23 @@ class ReportTab(StaleMixin, QWidget):
         self._read_axes(spec)
         i = self.cmb_point.currentIndex()
         spec.mode = POINT_MODES[i] if 0 <= i < len(POINT_MODES) else "site"
+        self._read_fit(spec)
         self.bus.report_changed.emit()
+
+    def _read_fit(self, spec) -> None:
+        spec.fit = self.chk_fit.isChecked()
+        spec.fit_r2 = self.chk_r2.isChecked()
+        spec.fit_eq = self.chk_eq.isChecked()
+        self._sync_fit_enabled(spec)
+
+    def _sync_fit_enabled(self, spec) -> None:
+        """산점도 슬롯에서만 뜻이 있다(빈 슬롯은 고른 종류로 본다)."""
+        typ = spec.type if spec is not None else (
+            self.cmb_type.currentData() or "scatter")
+        on = typ == "scatter"
+        self.chk_fit.setEnabled(on)
+        for chk in (self.chk_r2, self.chk_eq):
+            chk.setEnabled(on and self.chk_fit.isChecked())
 
     def _read_axes(self, spec) -> None:
         """X 스케일과 범위 칸을 spec에 옮긴다 — 한 칸이라도 적으면 수동 범위."""
@@ -431,6 +470,13 @@ class ReportTab(StaleMixin, QWidget):
                 cmb.blockSignals(True)       # 채우는 동안은 편집으로 보지 않는다
                 cmb.setCurrentIndex(idx)
                 cmb.blockSignals(False)
+        for chk, val in ((self.chk_fit, bool(spec and spec.fit)),
+                         (self.chk_r2, bool(spec and spec.fit_r2)),
+                         (self.chk_eq, bool(spec and spec.fit_eq))):
+            chk.blockSignals(True)
+            chk.setChecked(val)
+            chk.blockSignals(False)
+        self._sync_fit_enabled(spec)
         self.slot_card.setTitle(
             f"슬롯 {idx + 1}" if spec else f"슬롯 {idx + 1} (비어 있음)")
 

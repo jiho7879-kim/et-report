@@ -92,7 +92,8 @@ class ExploreTab(StaleMixin, QWidget):
 
         # ── 인스펙터 섹션 — 패널은 워크스페이스가 하나만 소유한다 ──
         # 카드 위젯은 그대로 쓰되 objectName을 바꿔 `#card` 흰 배경을 벗는다.
-        self._sections = [self._axis_card(), self._scale_card()]
+        self._sections = [self._axis_card(), self._scale_card(),
+                          self._fit_card()]
 
         bus.groups_changed.connect(self._groups_changed)
         for sig in (bus.data_changed, bus.explore_changed):
@@ -194,6 +195,57 @@ class ExploreTab(StaleMixin, QWidget):
             card.body.addWidget(w)
         self._sync_range_inputs()
         return card
+
+    # ── 회귀선 카드 ──────────────────────────────────────────
+    def _fit_card(self) -> Card:
+        """회귀선 켜기와 R²·식 표시. 어느 그룹에 그을지는 [그룹] 절에서 고른다.
+
+        로그 축이면 그 축의 log10 공간에서 맞춘다(`render/regression.py`) —
+        그래야 선이 그림 위에서 곧고 R²가 보이는 그림을 말한다.
+        """
+        card = Card("회귀선")
+        card.setObjectName("probeSection")
+        ex = self.state.explore
+        self.chk_fit = QCheckBox("표시")
+        self.chk_fit.setToolTip(
+            "그룹마다 1차 회귀선을 긋습니다(산점도 전용).\n"
+            "로그 축이면 log10 공간에서 맞춰 그림 위에서 직선이 됩니다.\n"
+            "그룹별 켜고 끄기는 [그룹] 절의 '회귀선' 체크.")
+        self.chk_r2 = QCheckBox("R²")
+        self.chk_r2.setToolTip("그림 왼쪽 위에 그룹 색으로 R²를 적습니다.")
+        self.chk_eq = QCheckBox("수식")
+        self.chk_eq.setToolTip("그림 왼쪽 위에 회귀식을 적습니다.\n"
+                               "로그 축이면 log(y) = a·log(x) + b (상용로그).")
+        h = QHBoxLayout()
+        h.setContentsMargins(0, 0, 0, 0)
+        for chk, val in ((self.chk_fit, ex.fit), (self.chk_r2, ex.fit_r2),
+                         (self.chk_eq, ex.fit_eq)):
+            chk.setChecked(val)
+            chk.toggled.connect(self._fit_changed)
+            h.addWidget(chk)
+        h.addStretch(1)
+        w = QWidget()
+        w.setLayout(h)
+        card.body.addWidget(w)
+        self._sync_fit_enabled()
+        return card
+
+    def _fit_changed(self) -> None:
+        ex = self.state.explore
+        ex.fit = self.chk_fit.isChecked()
+        ex.fit_r2 = self.chk_r2.isChecked()
+        ex.fit_eq = self.chk_eq.isChecked()
+        self._sync_fit_enabled()
+        self.mark_stale()
+
+    def _sync_fit_enabled(self) -> None:
+        """산점도에서만 뜻이 있다. R²·수식은 선이 켜져 있을 때만."""
+        if not hasattr(self, "chk_fit"):
+            return
+        scatter = self.state.explore.type == "scatter"
+        self.chk_fit.setEnabled(scatter)
+        for chk in (self.chk_r2, self.chk_eq):
+            chk.setEnabled(scatter and self.chk_fit.isChecked())
 
     def _scale_changed(self, axis: str) -> None:
         mode = ("auto", "log", "linear")[self.cmb_scale[axis].currentIndex()]
@@ -331,6 +383,7 @@ class ExploreTab(StaleMixin, QWidget):
                      "Y에 적은 item들이 기하값 위에 늘어섭니다\n" + common,
         }.get(self.state.explore.type, common)
         self.lbl_hint.setText(text.replace("**", ""))
+        self._sync_fit_enabled()          # 회귀선은 산점도에서만
 
     def _sync_type(self) -> None:
         """콤보와 상태를 맞춘다. X가 기하(W·L)면 trend로 **넘어가 준다**.

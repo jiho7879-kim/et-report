@@ -69,9 +69,9 @@ def _card_titles(tab) -> list[str]:
     return out
 
 
-def test_explore_hands_over_two_cards(tab):
-    """탐색 전용은 둘뿐 — 그룹은 탭이 아니라 공용 섹션이 갖는다."""
-    assert _card_titles(tab) == ["축", "스케일 · 범위"]
+def test_explore_hands_over_its_cards(tab):
+    """탐색 전용은 축·스케일·회귀선 — 그룹은 탭이 아니라 공용 섹션이 갖는다."""
+    assert _card_titles(tab) == ["축", "스케일 · 범위", "회귀선"]
 
 
 # ── 스케일 ───────────────────────────────────────────────────

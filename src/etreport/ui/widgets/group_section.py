@@ -137,7 +137,20 @@ class GroupSection(ChromeSection):
         self.chk_ref = QCheckBox("이 그룹을 REF로")
         self.chk_ref.setToolTip("REF는 회색으로 그리고 Δ의 기준이 됩니다.")
         self.chk_ref.toggled.connect(self.from_controls)
-        self.body.addWidget(self.chk_ref)
+        # 범례 항목(그룹)마다 회귀선을 그을지 — plot 쪽 [회귀선]이 켜진 곳에서만 쓴다.
+        self.chk_fit = QCheckBox("회귀선")
+        self.chk_fit.setToolTip(
+            "회귀선을 켠 plot(탐색 [회귀선] · 리포트 슬롯 [회귀선])에서\n"
+            "이 그룹에도 선을 긋습니다. 끄면 이 그룹만 선이 빠집니다.")
+        self.chk_fit.toggled.connect(self.from_controls)
+        hr = QHBoxLayout()
+        hr.setContentsMargins(0, 0, 0, 0)
+        hr.addWidget(self.chk_ref)
+        hr.addWidget(self.chk_fit)
+        hr.addStretch(1)
+        wr = QWidget()
+        wr.setLayout(hr)
+        self.body.addWidget(wr)
 
         row = QHBoxLayout()
         row.setContentsMargins(0, 0, 0, 0)
@@ -245,10 +258,10 @@ class GroupSection(ChromeSection):
     # ── 상태 ↔ 컨트롤 ────────────────────────────────────────
     def to_controls(self) -> None:
         g = self.current()
-        for w in (self.cmb_symbol, self.cmb_size, self.chk_ref):
+        for w in (self.cmb_symbol, self.cmb_size, self.chk_ref, self.chk_fit):
             w.blockSignals(True)
         for w in (self.btn_color, self.cmb_symbol, self.cmb_size, self.chk_ref,
-                  self.btn_all):
+                  self.chk_fit, self.btn_all):
             w.setEnabled(g is not None)
         i, n = self.list.currentRow(), len(self.state.groups)
         self.btn_up.setEnabled(g is not None and i > 0)
@@ -260,6 +273,7 @@ class GroupSection(ChromeSection):
             i = self.cmb_size.findText(str(g.size))
             self.cmb_size.setCurrentIndex(i if i >= 0 else 1)
             self.chk_ref.setChecked(g.ref)
+            self.chk_fit.setChecked(g.fit)
         # lot마다 심볼을 나누는 동안에는 그룹 심볼이 쓰이지 않는다 — 고를 수
         # 있게 두면 "바꿨는데 안 바뀐다"가 된다(요청 §5). 이유는 툴팁으로 말한다.
         if getattr(self.state, "lot_split_symbols", False):
@@ -268,7 +282,7 @@ class GroupSection(ChromeSection):
                 "[lot마다 심볼 다르게]가 켜져 있어 심볼은 lot이 정합니다")
         else:
             self.cmb_symbol.setToolTip("")
-        for w in (self.cmb_symbol, self.cmb_size, self.chk_ref):
+        for w in (self.cmb_symbol, self.cmb_size, self.chk_ref, self.chk_fit):
             w.blockSignals(False)
 
     def from_controls(self) -> None:
@@ -277,6 +291,7 @@ class GroupSection(ChromeSection):
             return
         g.symbol = SYMBOL_CHOICES[self.cmb_symbol.currentIndex()]
         g.size = int(self.cmb_size.currentText())
+        g.fit = self.chk_fit.isChecked()
         if self.chk_ref.isChecked():
             for other in self.state.groups:      # REF는 하나뿐
                 other.ref = other is g

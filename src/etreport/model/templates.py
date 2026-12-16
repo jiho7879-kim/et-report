@@ -25,6 +25,7 @@ from etreport.model.specs import (
     PlotSpec,
     ReportSpec,
     TableRowSpec,
+    parse_fit,
 )
 
 PLOT_COLS = ["page", "x", "y", "order", "title1", "title2",
@@ -141,10 +142,12 @@ def from_frames(plot_df: pl.DataFrame, table_df: pl.DataFrame,
     """
     # `spec`은 선택 열이라 기존 템플릿을 강제 변환하지 않는다. 다만 Excel에서
     # `SPEC`처럼 대문자로 적어도 한 이름으로 읽어야 한다.
-    for col in plot_df.columns:
-        if str(col).strip().lower() == "spec" and col != "spec":
-            plot_df = plot_df.rename({col: "spec"})
-            break
+    # 회귀선 `fit` 열도 같은 이유로 대소문자를 가리지 않는다.
+    for want in ("spec", "fit"):
+        for col in plot_df.columns:
+            if str(col).strip().lower() == want and col != want:
+                plot_df = plot_df.rename({col: want})
+                break
     t = Templates()
     t.plot_rows = _with_rowno(plot_df)
     t.table_rows = _with_rowno(table_df)
@@ -267,6 +270,8 @@ def build_report(t: Templates, report: str) -> ReportSpec:
                     mode=mode,
                     spec=str(r.get("spec") or "").strip().lower(),
                 )
+                (page.slots[idx].fit, page.slots[idx].fit_r2,
+                 page.slots[idx].fit_eq) = parse_fit(r.get("fit"))
             if any(page.slots):
                 spec.pages.append(page)
 

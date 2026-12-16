@@ -51,6 +51,10 @@ class GroupStyle:
     size: int = 6
     visible: bool = True
     ref: bool = False
+    # 회귀선을 켠 plot에서 **이 그룹에도** 선을 그을지(범례 항목별 선택).
+    # 기본은 켬 — plot에서 회귀선을 켜면 보이는 그룹마다 선이 하나씩 생기고,
+    # 필요 없는 그룹만 끈다.
+    fit: bool = True
 
 
 @dataclass
@@ -77,6 +81,11 @@ class PlotSpec:
     xmax: float | None = None
     ymin: float | None = None
     ymax: float | None = None
+    # 회귀선(산점도 전용) — 그룹마다 1차 최소제곱. 로그 축이면 **보이는 공간**
+    # (log10)에서 맞춘다(`render/regression.py`). 템플릿의 선택 열 `fit`.
+    fit: bool = False
+    fit_r2: bool = False             # R² 표시
+    fit_eq: bool = False             # 회귀식 표시
     # 이 plot에서만 뺀 점(key) — [모든 plot에서 함께 제외]를 끈 채 찍은 것.
     # 세션 안에서만 산다(템플릿에 되쓰지 않는다). 비교·repr에서 뺀다.
     local_excluded: set[str] = field(default_factory=set, compare=False,
@@ -88,6 +97,30 @@ class PlotSpec:
         n = max(len(xs), len(ys))
         return [(xs[min(i, len(xs) - 1)], ys[min(i, len(ys) - 1)])
                 for i in range(n)]
+
+
+def parse_fit(text) -> tuple[bool, bool, bool]:
+    """템플릿 `fit` 열 → (회귀선, R², 식).
+
+    빈칸·`off`·`n`·`0`은 끔. 그 밖에는 켬이고, 글자 안에 `r2`/`rsq`가 있으면 R²,
+    `eq`가 있으면 식도 표시한다(`line,r2,eq` · `R2` · `Y` 모두 받는다).
+    """
+    if isinstance(text, (int, float)) and not isinstance(text, bool):
+        # 엑셀 숫자 셀(1.0/0.0) — NaN은 빈칸으로 본다
+        return (bool(text == text and text), False, False)
+    t = str(text or "").strip().lower()
+    if t in ("", "off", "n", "no", "0", "false", "x", "none"):
+        return (False, False, False)
+    toks = {w for w in t.replace(";", ",").replace(" ", ",").split(",") if w}
+    return (True, bool(toks & {"r2", "rsq", "r²"}), "eq" in toks)
+
+
+def fit_text(spec: PlotSpec) -> str:
+    """`parse_fit`의 역 — 템플릿에 되쓸 값. 꺼져 있으면 빈칸."""
+    if not spec.fit:
+        return ""
+    return ",".join(["line"] + (["r2"] if spec.fit_r2 else [])
+                    + (["eq"] if spec.fit_eq else []))
 
 
 @dataclass
