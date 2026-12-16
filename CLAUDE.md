@@ -118,6 +118,7 @@ myenv/bin/ruff check --fix .                        # 안전한 것만 자동 �
 | `test_ui_feature_requests.py` | 실험 조건 열이 범주 축으로 붙는다 · 빈 심볼 · 요약 표 복사(HTML: 병합·색 + TSV) |
 | `test_update.py` | 버전 원본 하나 · 태그/파일 이름 버전 읽기 · 가장 높은 릴리스 · API 주소로 받기 · HTML/LFS 거부 · `--as-version`·`--update-source`·`--check-update` |
 | `test_regression_line.py` | **회귀선** — 로그 축은 log10 공간 맞춤·그룹별 켜고 끄기·R²/식·집계 점·산점도 전용·템플릿 `fit` 열 |
+| `test_legend_chips.py` | **wafer legend 칩 격자** — 9개 이상·전부 wafer 이름이면 lot별 5열 번호 · 행 우선 순서 · 블록 겹침·잘림 없음 · 그 밖엔 예전 legend |
 | `test_extract_skip_empty.py` | 빈 청크 건너뛰기 · 날짜 프로브(GEN) · 청크 폭(개발자 모드) |
 | `test_bigset.py` (slow) | 실측 규모 성능·정확성 회귀 (`-s`로 단계별 시간 출력) |
 
@@ -425,6 +426,17 @@ lot 심볼 분화가 켜져도 그룹 하나에 선 하나. 선은 데이터 x �
 xy쌍마다 한 줄(`FIT_ALL_COLOR`)이다(`_pool_fit_inputs`). 선 색은 그룹 색이 아니라
 `fit_color()`(같은 색조의 어두운 톤) + 흰 halo — 점과 같은 색이면 선이 묻혔다.
 리포트 [회귀선 설정을 전 슬롯에]는 `specs.copy_fit`(`FIT_FIELDS`)로 옮긴다.
+
+### legend (`mpl_renderer.place_legend`)
+
+세 렌더러(산점도·trend·box)가 legend를 **이 함수 하나**로 놓는다. 항목이
+`COMPACT_LEGEND_MIN`(9) 이상이고 `chip_labels()`가 전부 wafer 이름으로 읽으면
+lot마다 `Legend` 하나(머리글 = lot, 글자 = 두 자리 번호, `CHIP_COLUMNS` 5열)를
+`add_artist`로 쌓는다. matplotlib는 열부터 채우므로 `_row_major`로 순서를 바꾼다.
+블록 간격은 **포인트 단위**(`offset_copy`) — 축 비율로 적으면 tight_layout 뒤에
+겹친다. `add_artist`가 거는 축 클립을 풀어야(`set_clip_on(False)`) tight_layout이
+legend 자리를 비운다. 그래도 정사각형 축 때문에 넘치면 `keep_legends_inside`가
+축 자리를 다시 잡는다(여백만 줄이면 축이 가운데로 밀려 왼쪽 축 이름이 잘린다).
 
 ### 측정 조건 필터 (step · site · temp)
 
