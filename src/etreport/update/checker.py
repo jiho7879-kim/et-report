@@ -44,10 +44,11 @@ log = logging.getLogger(__name__)
 API_BASE = os.environ.get("ETREPORT_GH_API", "https://github.samsungds.net/api/v3")
 OWNER = os.environ.get("ETREPORT_GH_OWNER", "jiho7879-kim")
 REPO = os.environ.get("ETREPORT_GH_REPO", "PA3_SRAM")
-# 토큰 — **소스에 적지 않는다**(이 저장소는 공개라 커밋한 토큰은 누구나 읽는다).
-# 찾는 순서는 `_load_token()` 참고: 환경변수 → %APPDATA% 파일 → 빌드 때 구운 파일.
-TOKEN_ENV = "ETREPORT_GH_TOKEN"
-TOKEN_FILE = "gh_token.txt"
+# ── 업데이트 확인 토큰 ── 여기에 직접 붙여 넣는다 ───────────────────
+# 사내 GHE 저장소를 읽을 수 있는 읽기 전용 토큰. 환경변수·별도 파일은 보지 않는다.
+# ⚠ github.com의 et-report 저장소는 공개라 실제 값은 **사내 PC 사본에만** 적고
+#   github.com에는 올리지 않는다(빈 문자열 그대로 둔다).
+GH_TOKEN = ""
 # 사내 CA 인증서 경로. 사내 GHE는 사설 CA라 requests 기본 번들로는 검증이 깨진다.
 CA_BUNDLE: str | bool = False
 TIMEOUT = 10  # 초 — 실패해도 앱 시작을 막지 않도록 짧게
@@ -67,38 +68,8 @@ if CA_BUNDLE is False:
         pass
 
 
-def _load_token() -> tuple[str | None, str]:
-    """(토큰, 어디서 읽었나). 없으면 (None, "없음").
-
-    1. 환경변수 `ETREPORT_GH_TOKEN` — 토큰을 돌리거나 시험할 때
-    2. `%APPDATA%\\ETReport\\gh_token.txt` — PC 한 대만 다른 토큰을 쓸 때
-    3. 번들의 `assets/gh_token.txt` — `build_release.py`가 빌드 때 굽는다(커밋 안 함)
-    """
-    if tok := (os.environ.get(TOKEN_ENV) or "").strip():
-        return tok, f"환경변수 {TOKEN_ENV}"
-    files: list[tuple[Path, str]] = []
-    try:
-        from etreport import paths
-        files.append((paths.appdata_dir() / TOKEN_FILE, "%APPDATA% 파일"))
-    except Exception:                        # noqa: BLE001 — 경로를 못 구하면 다음 후보
-        pass
-    try:
-        from etreport import resources
-        if (p := resources.find(f"assets/{TOKEN_FILE}")) is not None:
-            files.append((p, "빌드에 구운 파일"))
-    except Exception:                        # noqa: BLE001
-        pass
-    for path, label in files:
-        try:
-            tok = path.read_text(encoding="utf-8").strip()
-        except OSError:
-            continue
-        if tok:
-            return tok, f"{label} ({path})"
-    return None, "없음"
-
-
-TOKEN, TOKEN_SOURCE = _load_token()
+TOKEN: str | None = GH_TOKEN.strip() or None
+TOKEN_SOURCE = "checker.py GH_TOKEN" if TOKEN else "없음(checker.py GH_TOKEN이 비어 있음)"
 
 
 def _masked(tok: str | None) -> str:
@@ -402,10 +373,10 @@ def check(current: str | None = None) -> CheckResult:
     except LoginRedirect as e:
         res.error = (f"로그인 페이지로 돌려보냄 — {e}. "
                      + ("토큰이 받아들여지지 않았습니다(만료·폐기·SSO 미승인 확인)"
-                        if TOKEN else "토큰이 없어 익명으로 물었습니다(gh_token.txt 확인)"))
+                        if TOKEN else "토큰이 없어 익명으로 물었습니다(checker.py GH_TOKEN 확인)"))
     except requests.HTTPError as e:
         code = e.response.status_code if e.response is not None else "?"
-        no_tok = "" if TOKEN else " — 토큰이 없습니다(gh_token.txt 확인)"
+        no_tok = "" if TOKEN else " — 토큰이 없습니다(checker.py GH_TOKEN 확인)"
         hint = {401: "토큰이 만료됐거나 틀렸습니다",
                 403: "토큰 권한이 없거나 요청 한도를 넘었습니다",
                 404: "저장소를 찾지 못했습니다(이름·권한 확인)"}.get(code, "")
