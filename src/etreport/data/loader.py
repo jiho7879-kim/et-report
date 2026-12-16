@@ -642,8 +642,8 @@ def merge_split_styles(state: AppState) -> list:
     for g in fresh:
         old = keep.pop(g.gid, None)
         if old is not None:
-            g.name, g.color, g.symbol, g.size, g.visible = (
-                old.name, old.color, old.symbol, old.size, old.visible)
+            g.name, g.color, g.symbol, g.size, g.visible, g.fit = (
+                old.name, old.color, old.symbol, old.size, old.visible, old.fit)
     used = set(state.manual_groups.values())
     out = fresh + [g for g in keep.values() if g.gid in used]
     return sorted(out, key=lambda g: pos.get(g.gid, len(pos)))   # 안정 정렬

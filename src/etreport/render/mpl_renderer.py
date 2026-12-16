@@ -24,6 +24,7 @@ from etreport import fonts
 from etreport.data.reformatter import Reformatter
 from etreport.model.aggregate import group_representatives, wafer_stats
 from etreport.model.specs import CAT_PLOTS, GroupStyle, PlotSpec
+from etreport.render import regression
 from etreport.render.ranges import (
     compute_range,
     manual_range,
@@ -280,17 +281,27 @@ def render(spec: PlotSpec,
                      and not excluded.is_empty() else set())
     markers = lot_markers(data) if lot_split else {}
     front = front_order(styles)
+    # 회귀선 입력 — (그룹, xy쌍)마다 **그린 점 그대로**(lot으로 나눠 그려도 그룹
+    # 하나에 선 하나). 집계 모드면 집계 점으로 맞춘다.
+    fit_in: list[tuple[GroupStyle, list, list]] = []
     for st in styles:
         if not st.visible or st.gid not in data:
             continue
         df = data[st.gid]
+        want_fit = spec.fit and st.fit
+        agg_xy: dict[tuple[str, str], tuple[list, list]] = {}
         # lot 구분이 켜지면 그룹 symbol이 통째로 무시된다 — 채우기도 따라간다.
         hollow = _is_hollow_symbol(st.symbol) and not lot_split
         for sub, mark, label in _lot_parts(df, lot_split, markers, st):
             if spec.mode != "site":
-                _scatter_aggregate(ax, sub, pairs, st, spec.mode, excluded_keys,
-                                   marker=mark, label=label, hollow=hollow,
-                                   zorder=3 + front[st.gid])
+                got = _scatter_aggregate(ax, sub, pairs, st, spec.mode,
+                                         excluded_keys, marker=mark,
+                                         label=label, hollow=hollow,
+                                         zorder=3 + front[st.gid])
+                for pr, (xs, ys) in got.items():
+                    acc = agg_xy.setdefault(pr, ([], []))
+                    acc[0].extend(xs)
+                    acc[1].extend(ys)
                 continue
             for ax_x, ax_y in pairs:
                 if ax_x not in sub.columns or ax_y not in sub.columns:
@@ -299,6 +310,18 @@ def render(spec: PlotSpec,
                        size=st.size, marker=mark,
                        label=label if (ax_x, ax_y) == pairs[0] else None,
                        hollow=hollow, zorder=3 + front[st.gid])
+        if not want_fit:
+            continue
+        if spec.mode != "site":
+            fit_in += [(st, xs, ys) for xs, ys in agg_xy.values()]
+        else:
+            fit_in += [(st, df[ax_x].cast(pl.Float64).to_numpy(),
+                        df[ax_y].cast(pl.Float64).to_numpy())
+                       for ax_x, ax_y in pairs
+                       if ax_x in df.columns and ax_y in df.columns]
+    if fit_in:
+        _draw_fits(ax, fit_in, spec, lgx, lgy, front,
+                   fs=_font_size(figsize, compact))
 
     if spec.mode == "site" and _unpaired(data, pairs):
         ax.text(0.5, 0.5, "x·y가 같은 측정점에 없습니다\n"
@@ -425,6 +448,7 @@ def _scatter_aggregate(ax, df: pl.DataFrame, pairs, st: GroupStyle,
     mark = marker or MARKER.get(st.symbol, "o")
     name = st.name if label is None else label
     ws = wafer_stats(df, excluded_keys, aliases, agg)
+    out: dict[tuple[str, str], tuple[list, list]] = {}
     for ax_x, ax_y in pairs:
         xs, ys = [], []
         for vals in ws.values.values():
@@ -434,9 +458,52 @@ def _scatter_aggregate(ax, df: pl.DataFrame, pairs, st: GroupStyle,
                 ys.append(y)
         if not xs:
             continue
+        out[(ax_x, ax_y)] = (xs, ys)
         points(ax, xs, ys, color=st.color, size=st.size, marker=mark,
                label=name if (ax_x, ax_y) == pairs[0] else None,
                hollow=hollow, zorder=zorder)
+    return out
+
+
+#: 회귀선 아티스트 표식 — 테스트·진단이 데이터 점·규격선과 구별해 센다.
+FIT_GID = "etreport.fit"
+
+
+def _draw_fits(ax, fit_in, spec: PlotSpec, lgx: bool, lgy: bool,
+               front: dict[str, float], fs: float) -> None:
+    """그룹마다 회귀선 + (고르면) 식·R²를 축 왼쪽 위에 그룹 색으로 쌓는다.
+
+    맞춤은 `regression.fit_line`이 **축이 보이는 공간**(log면 log10)에서 한다 —
+    그래서 로그 축에서도 선이 점 무리 위에 곧게 놓인다. 선은 데이터 x 범위에만
+    긋는다(밖으로 늘리면 외삽을 그림이 말하는 셈이 된다).
+    """
+    names = {st.gid for st, _x, _y in fit_in}
+    many = len(names) > 1 or len(spec.pairs()) > 1
+    lines: list[tuple[str, str]] = []
+    for st, xs, ys in fit_in:
+        f = regression.fit_line(xs, ys, logx=lgx, logy=lgy)
+        if f is None:
+            continue
+        px, py = regression.line_points(f)
+        art = ax.plot(px, py, color=st.color, lw=1.4, linestyle="-",
+                      alpha=0.95, zorder=4.5 + front.get(st.gid, 0),
+                      label="_fit")[0]
+        art.set_gid(FIT_GID)
+        txt = regression.label(f, spec.fit_r2, spec.fit_eq,
+                               st.name if many else "")
+        if txt:
+            # 위 첨자 ²는 한글 폰트마다 크기가 제각각이라(작게 찍혀 R'로 읽힌다)
+            # mathtext로 바꿔 그린다. 화면 글자(Qt)는 ² 그대로 둔다.
+            lines.append((txt.replace("R²", "R$^2$"), st.color))
+    size = max(FONT_MIN_PT - 2, fs - 1.5)
+    for i, (txt, color) in enumerate(lines):
+        t = ax.annotate(txt, xy=(0.02, 0.98), xycoords="axes fraction",
+                        xytext=(0, -i * (size + 3)), textcoords="offset points",
+                        ha="left", va="top", fontsize=size, color=color,
+                        zorder=7, annotation_clip=False)
+        t.set_bbox({"facecolor": "white", "alpha": 0.75, "edgecolor": "none",
+                    "pad": 0.6})
+        t.set_gid(FIT_GID)
 
 
 def _render_trend(spec: PlotSpec,

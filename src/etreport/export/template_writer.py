@@ -10,7 +10,7 @@ import logging
 
 import polars as pl
 
-from etreport.model.specs import ReportSpec
+from etreport.model.specs import ReportSpec, fit_text
 
 log = logging.getLogger(__name__)
 
@@ -39,6 +39,7 @@ def rows_from_report(spec: ReportSpec) -> list[dict]:
                 "y_name": s.y_name,
                 "Mode": s.mode,
                 "spec": s.spec,
+                "fit": fit_text(s),
             })
             first = False
     return out
@@ -47,9 +48,15 @@ def rows_from_report(spec: ReportSpec) -> list[dict]:
 def merged_frame(original: pl.DataFrame, spec: ReportSpec) -> pl.DataFrame:
     """다른 Report 행은 보존하고 현재 Report 행만 교체한 전체 시트."""
     cols = [c for c in original.columns if c != "_row"]
+    new = pl.DataFrame(rows_from_report(spec))
+    # 회귀선 `fit`은 나중에 생긴 선택 열이라 예전 템플릿에는 없다. 켠 슬롯이 있는데
+    # 원본 열만 따르면 저장해도 회귀선이 조용히 사라진다 — 그때만 열을 덧붙인다.
+    if "fit" not in cols and not new.is_empty() \
+            and new["fit"].str.len_chars().gt(0).any():
+        cols.append("fit")
+        original = original.with_columns(pl.lit(None, pl.Utf8).alias("fit"))
     keep = original.filter(
         pl.col("Report").cast(pl.Utf8) != spec.report).drop("_row", strict=False)
-    new = pl.DataFrame(rows_from_report(spec))
     if new.is_empty():
         return keep.select(cols)
     # 원본에만 있는 부가 컬럼은 빈 값으로 채워 자리를 지킨다

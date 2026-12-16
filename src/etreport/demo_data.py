@@ -275,6 +275,14 @@ PLOT_COLUMNS = ["page", "x", "y", "order", "title2", "title1",
 TABLE_COLUMNS = ["item_id", "CAT1", "CAT2", "CAT3", "CAT4", "Report"]
 
 
+#: 회귀선(선택 열 `fit`) — (Report, page, order) → 값. 선형 축 하나와
+#: y가 자동 로그축인 하나를 켜서, 로그 공간 맞춤이 그림 위에서 곧은지 본다.
+_PLOT_FIT: dict[tuple[str, int, int], str] = {
+    ("M2_ET", 1, 1): "line,r2,eq",
+    ("M2_ET", 1, 2): "line,r2,eq",
+}
+
+
 def plot_frame() -> pl.DataFrame:
     cols: dict[str, pl.Series] = {}
     for i, name in enumerate(PLOT_COLUMNS):
@@ -284,6 +292,8 @@ def plot_frame() -> pl.DataFrame:
         else:
             cols[name] = pl.Series(name, [v or None for v in vals],
                                    dtype=pl.Utf8)
+    cols["fit"] = pl.Series("fit", [_PLOT_FIT.get((r[6], r[0], r[3]))
+                                    for r in _PLOT_ROWS], dtype=pl.Utf8)
     return pl.DataFrame(cols)
 
 

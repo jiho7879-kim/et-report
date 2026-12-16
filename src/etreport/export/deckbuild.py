@@ -36,8 +36,8 @@ def _styles_for(state: AppState, exp: str):
         for g in out:
             old = mine.get(bare(g.name))
             if old is not None:
-                g.color, g.symbol, g.size, g.visible = (
-                    old.color, old.symbol, old.size, old.visible)
+                g.color, g.symbol, g.size, g.visible, g.fit = (
+                    old.color, old.symbol, old.size, old.visible, old.fit)
         return out
     return state.groups or [_ALL]
 
