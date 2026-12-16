@@ -309,7 +309,7 @@ hairline 경계선·표면 명도), 측정면만 종이 흰색이고 액센트�
 
 **사용 설명서**: `tools/make_manual.py`가 데모를 offscreen으로 띄워 캡처하고
 `export/manual.py`(QPdfWriter)가 PDF로 묶는다. 산출물은
-`assets/manual/ET_Report_사용설명서.pdf`이고 [도움말] 메뉴가 연다. 화면을 바꿨으면
+`assets/manual/ET_Report_manual.pdf`이고 [도움말] 메뉴가 연다. 화면을 바꿨으면
 이 스크립트를 다시 돌려 설명서를 갱신한다.
 
 UI 구조: 분석 화면은 **왼쪽 레일 + 탭 + 오른쪽 인스펙터 + 하단 액션바** 넷으로

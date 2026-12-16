@@ -2,7 +2,7 @@
 
     myenv/bin/python tools/make_manual.py
 
-`src/etreport/assets/manual/ET_Report_사용설명서.pdf`에 저장되고, 앱의
+`src/etreport/assets/manual/ET_Report_manual.pdf`에 저장되고, 앱의
 [도움말] → [사용 설명서] 메뉴가 이 파일을 연다. 배포 exe에도 함께 들어간다.
 
 데모 데이터만 쓰므로 사내 데이터가 PDF에 섞일 일이 없다.

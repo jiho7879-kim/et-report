@@ -291,3 +291,18 @@ def test_split_table_slices_by_position():
     assert len(parts) == 2
     assert parts[0].rows[0]["values"] == list(range(12))
     assert parts[1].rows[0]["values"] == [12, 13]
+
+
+def test_tracked_file_names_are_ascii():
+    """저장소 파일 이름은 ASCII만 — 사내 Windows git이 한글 경로를 checkout하지 못했다."""
+    import shutil
+    import subprocess
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[1]
+    if not shutil.which("git") or not (root / ".git").exists():
+        pytest.skip("git 저장소가 아니다")
+    names = subprocess.run(["git", "-c", "core.quotepath=off", "ls-files"], cwd=root,
+                           capture_output=True, text=True, encoding="utf-8").stdout
+    bad = [n for n in names.splitlines() if not n.isascii()]
+    assert not bad, f"ASCII가 아닌 파일 이름: {bad}"
