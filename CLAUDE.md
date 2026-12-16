@@ -120,7 +120,7 @@ myenv/bin/ruff check --fix .                        # 안전한 것만 자동 �
 | `test_regression_line.py` | **회귀선** — 로그 축은 log10 공간 맞춤·그룹별 켜고 끄기·R²/식·집계 점·산점도 전용·템플릿 `fit` 열 |
 | `test_correlation.py` | **회귀 스크리닝** — 행렬곱 통계 = 쌍마다 맞춘 값 · 표 R² = 그림 R²(로그 공간·집계·숨긴 그룹) · 수식 재료 쌍 빼기 · 탭 흐름 |
 | `test_legend_chips.py` | **wafer legend 칩 격자** — 9개 이상·전부 wafer 이름이면 lot별 5열 번호 · 행 우선 순서 · 블록 겹침·잘림 없음 · 그 밖엔 예전 legend |
-| `test_drilldown.py` | **점 고르기 · drill-down** — 제외가 꺼지면 클릭·드래그가 고른다(제외 안 함)·고리는 축 범위를 안 바꾼다·오른쪽 클릭 메뉴·서브 창은 고른 점만·wafer map key=die·좌상단 (1,1) |
+| `test_drilldown.py` | **점 고르기 · drill-down** — 제외가 꺼지면 클릭·드래그가 고른다(제외 안 함)·고리는 축 범위를 안 바꾼다·오른쪽 클릭 메뉴·서브 창은 고른 점만·wafer map key=die·좌상단 (1,1)·pass/fail·단계(전체/wafer마다)·stack·원본 표 복사·그룹 지정([적용] 뒤에도 유지, 나머지 점 보존)·툴팁 x,y |
 | `test_extract_skip_empty.py` | 빈 청크 건너뛰기 · 날짜 프로브(GEN) · 청크 폭(개발자 모드) |
 | `test_bigset.py` (slow) | 실측 규모 성능·정확성 회귀 (`-s`로 단계별 시간 출력) |
 
@@ -478,6 +478,18 @@ Shift·Ctrl은 더하기, 빈 자리 클릭은 해제. 선택은 캔버스마다
 - **wafer map** — 키 프레임에는 die 좌표가 없어서 `loader.die_positions`가 그
   wafer들의 `key·chip_x·chip_y`만 DB에서 읽는다(long DB는 `_long_key`로 읽기와 같은
   key). 그리기는 `render/wafermap.py`(pcolormesh 한 번, y축 뒤집어 **좌상단 (1,1)**).
+  칠하기 `COLOR_MODES` = 좌표·고른 die / pass/fail(하한·상한, 기본은 리포메터 SPEC) /
+  단계(분위수 2·3) / 연속. **기준 범위**는 단계 경계·색 범위를 표시한 wafer 전체로
+  정할지 wafer마다 정할지(색이 달라진다). 합친 map(stack)은 같은 좌표끼리 겹친다.
+  die 값 = 그 die의 **보이는**(hidden 제외) 측정점 평균.
+- **원본 데이터** — `drilldown.raw_rows`(lot·wafer·chip_x_pos·chip_y_pos·조건·그룹·값),
+  [복사]는 전 행 TSV.
+- **그룹으로 지정** — `state.key_groups`(key → gid)에 남고 `loader.apply_key_groups`가
+  wafer 배정(`apply_manual_groups`) **뒤에** 건다([적용]·factor 편집 모두). 그룹이 없던
+  점은 `KEY_GROUP_REST`('*') → '나머지' 그룹 — 렌더러는 그룹에 속한 점만 그리므로 이게
+  없으면 그룹 하나를 만드는 순간 나머지 점이 화면에서 사라진다. 서브 창에서 지정해도
+  원래 상태(`drill_parent`)에 남는다. 캔버스는 탭이 꽂은 `bus`로 `groups_changed`를 알린다.
+- 점 툴팁은 site 대신 **die 좌표(x, y)**를 적는다(`_die_xy`, wafer 단위 캐시).
 
 ### 측정 조건 필터 (step · site · temp)
 

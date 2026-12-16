@@ -77,6 +77,9 @@ class AppState:
     # 그룹 편집에서 손으로 배정한 것 — (lot, wafer, step, temp, site) → gid.
     # None은 '조건 무관'. [적용]으로 DB를 다시 읽어도 loader가 재적용한다.
     manual_groups: dict[tuple, str] = field(default_factory=dict)
+    # plot에서 고른 측정점을 그룹으로 지정한 것(drill-down, key → gid). wafer 단위인
+    # manual_groups보다 잘다 — [적용]에서 manual 배정 **뒤에** 다시 붙는다.
+    key_groups: dict[str, str] = field(default_factory=dict)
     # inline 계측(기능 B) — 붙인 계측 열 이름과 top-k 결과
     met_columns: list[str] = field(default_factory=list)
     met_top: object | None = None      # polars DataFrame | None

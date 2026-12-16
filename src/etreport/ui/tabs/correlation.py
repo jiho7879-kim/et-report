@@ -105,6 +105,7 @@ class CorrelationTab(StaleMixin, QWidget):
         self.table.cellDoubleClicked.connect(lambda *_: self._open_explore())
 
         self.canvas = PlotCanvas(state)
+        self.canvas.bus = bus
         self.empty = QLabel()
         self.empty.setObjectName("emptyHint")
         self.empty.setAlignment(Qt.AlignCenter)

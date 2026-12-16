@@ -818,7 +818,11 @@ class AnalysisWorkspace(QWidget):
         순서는 loader와 같다: split 배정 → manual 배정(사용자가 고른 쪽이 이긴다).
         손으로 만든 그룹의 이름·색은 gid가 겹치면 보존한다.
         """
-        from etreport.data.loader import apply_manual_groups, merge_split_styles
+        from etreport.data.loader import (
+            apply_key_groups,
+            apply_manual_groups,
+            merge_split_styles,
+        )
         st = self.state
         if st.split is None:
             return
@@ -829,6 +833,7 @@ class AnalysisWorkspace(QWidget):
             st.data = st.data.with_columns(pl.Series(
                 "gid", wafers.map_gids(st.data["lot"], st.data["wafer"], assign)))
             st.data = apply_manual_groups(st.data, st.manual_groups)
+            st.data = apply_key_groups(st.data, st.key_groups)
             # 붙여넣은 실험 조건도 gid만 남기지 않고 원래 열 이름으로 붙인다.
             # 그래야 box/bar의 X축 후보와 템플릿이 같은 데이터를 본다.
             st.data = st.split.attach_conditions(st.data)

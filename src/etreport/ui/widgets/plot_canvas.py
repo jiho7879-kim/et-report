@@ -39,6 +39,10 @@ _ALL = GroupStyle(gid="", name="전체", color="#0071e3", symbol="o", size=6)
 SELECT_COLOR = "#E6007E"
 SELECT_GID = "etreport.selection"
 
+#: 툴팁 die 좌표 캐시 — (DB, 프레임, lot, wafer) → {key: (x, y)}, wafer 수 상한
+_DIE_CACHE: dict = {}
+_DIE_CACHE_MAX = 64
+
 
 class PlotCanvas(FigureCanvasQTAgg):
     def __init__(self, state: AppState, mini: bool = False, parent=None) -> None:
@@ -60,6 +64,8 @@ class PlotCanvas(FigureCanvasQTAgg):
         self.selected: set[str] = set()
         # 오른쪽 클릭 메뉴(drill-down)를 띄울지 — 서브 창 안의 캔버스도 켠다
         self.drilldown = True
+        # 그룹으로 지정했을 때 알릴 곳 — 탭이 자기 StateBus를 꽂는다
+        self.bus = None
         self._sel_artists: list = []
         self._series_key: tuple | None = None
         # 히트테스트용 원본 좌표. **픽셀로 미리 변환해 두지 않는다** —
@@ -424,16 +430,43 @@ class PlotCanvas(FigureCanvasQTAgg):
         act.setEnabled(bool(keys))
         act.triggered.connect(
             lambda: drilldown.open_plot_window(self.state, keys, self.spec,
-                                               self.window()))
+                                               self.window(), bus=self.bus))
         act = menu.addAction("wafer map 보기…")
         act.setEnabled(bool(keys))
         act.triggered.connect(
-            lambda: drilldown.open_wafer_map(self.state, keys, self.window()))
+            lambda: drilldown.open_wafer_map(self.state, keys, self.window(),
+                                             spec=self.spec))
+        act = menu.addAction("원본 데이터 보기 · 복사…")
+        act.setEnabled(bool(keys))
+        act.triggered.connect(
+            lambda: drilldown.open_raw_data(self.state, keys, self.spec,
+                                            self.window()))
+        act = menu.addAction("고른 점을 그룹으로 지정…")
+        act.setEnabled(bool(keys))
+        act.triggered.connect(lambda: self._assign_group(keys))
         menu.addSeparator()
         act = menu.addAction("선택 해제")
         act.setEnabled(bool(self.selected))
         act.triggered.connect(self.clear_selection)
         return menu
+
+    def _assign_group(self, keys: list[str], name: str | None = None) -> None:
+        """고른 점 → 새 그룹. 이름을 묻고, 반영은 다른 그룹 변경처럼 [그리기] 때."""
+        from etreport.ui.widgets import drilldown
+        from etreport.ui.widgets.toast import toast
+        if name is None:
+            from PySide6.QtWidgets import QInputDialog
+            name, ok = QInputDialog.getText(
+                self, "그룹으로 지정", f"고른 점 {len(keys):,}개의 그룹 이름",
+                text=drilldown.next_group_name(self.state))
+            if not ok:
+                return
+        style = drilldown.assign_group(self.state, keys, name)
+        if style is None:
+            return
+        if self.bus is not None:
+            self.bus.groups_changed.emit()
+        toast(self, f"'{style.name}' 그룹을 만들었습니다 — [그리기]·[미리보기]로 반영")
 
     def _show_menu(self, at: tuple[float, float]) -> None:
         try:
@@ -542,7 +575,11 @@ class PlotCanvas(FigureCanvasQTAgg):
         if isinstance(key, list):
             lines.append(f"측정점  {len(keys)}개 (wafer {self._mode_name()})")
         else:
-            cond = " · ".join(f"{k} {r[k]}" for k in ("step", "temp", "site")
+            # site 수는 보지 않는다(2026-12-16 요청) — 어느 die인지가 중요하다
+            xy = self._die_xy(key, r.get("lot"), r.get("wafer"))
+            if xy is not None:
+                lines.append(f"x, y  {xy[0]}, {xy[1]}")
+            cond = " · ".join(f"{k} {r[k]}" for k in ("step", "temp")
                               if r.get(k) is not None)
             if cond:
                 lines.append(cond)
@@ -551,6 +588,30 @@ class PlotCanvas(FigureCanvasQTAgg):
             ax_x, ax_y = pairs[0]
             lines += [f"{ax_x}  {fmt_value(x)}", f"{ax_y}  {fmt_value(y)}"]
         return "\n".join(lines)
+
+    def _die_xy(self, key, lot, wafer) -> tuple[int, int] | None:
+        """측정점의 die 좌표(chip_x_pos, chip_y_pos) — 키 프레임에는 없어서 DB에서.
+
+        툴팁마다 DB를 열지 않게 wafer 단위로 읽어 캐시한다(같은 wafer 위를 오가면
+        한 번만 읽는다). 좌표를 못 읽으면 None — 툴팁에서 그 줄만 빠진다.
+        """
+        cache = _DIE_CACHE
+        ck = (getattr(self.state, "db_path", ""), id(self.state.data), lot, wafer)
+        if ck not in cache:
+            from etreport.data.loader import die_positions
+            try:
+                dies = die_positions(self.state, [(lot, wafer)])
+            except Exception:
+                log.debug("툴팁 die 좌표 읽기 실패", exc_info=True)
+                dies = None
+            cache[ck] = ({} if dies is None or dies.is_empty() else
+                         dict(zip(dies["key"].to_list(),
+                                  zip(dies["chip_x"].to_list(),
+                                      dies["chip_y"].to_list(), strict=True),
+                                  strict=True)))
+            while len(cache) > _DIE_CACHE_MAX:
+                cache.pop(next(iter(cache)))
+        return cache[ck].get(str(key))
 
     def _mode_name(self) -> str:
         return {"avg": "평균", "med": "중앙값", "std": "표준편차"}.get(

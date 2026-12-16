@@ -74,12 +74,15 @@ def _pixels(cv):
 def _isolated(points):
     """주변 15px 안에 다른 점이 없는 점 하나 — 클릭이 그 점에만 걸리게."""
     arr = np.array([p for p, _k in points])
+    best, gap = None, 0.0
     for i, (p, k) in enumerate(points):
         d = np.hypot(*(arr - p).T)
         d[i] = 1e9
-        if d.min() > 20:
-            return p, k
-    pytest.skip("떨어진 점이 없다")
+        if d.min() > gap:
+            best, gap = (p, k), d.min()
+    if best is None or gap <= 15:
+        pytest.skip("떨어진 점이 없다")
+    return best
 
 
 # ── 고르기 ───────────────────────────────────────────────────
@@ -148,7 +151,8 @@ def test_wafer_mode_point_selects_its_measurements(state):
     spec = state.explore
     spec.mode = "avg"
     cv = _canvas(state, spec)
-    (px, py), keys = _isolated(_pixels(cv))
+    (px, py), _k = _pixels(cv)[0]
+    keys = cv._nearest(px, py)[0]          # 그 자리에서 실제로 잡히는 집계 점
     assert isinstance(keys, list) and len(keys) > 1
     cv._on_press(_ev(px, py))
     cv._on_release(_ev(px, py))
@@ -339,3 +343,202 @@ def test_wafer_map_without_coordinates_says_so(state):
     win = WaferMapWindow(state, state.data["key"].head(3).to_list())
     assert win.cells == []
     win.close()
+
+
+# ── 원본 데이터 · 복사 ───────────────────────────────────────
+def test_raw_rows_have_die_coords_conditions_and_values(db_state):
+    from etreport.ui.widgets.drilldown import raw_rows, to_tsv
+    st = db_state
+    keys = st.data["key"].head(6).to_list()
+    item = st.aliases()[0]
+    df = raw_rows(st, keys, [item])
+    assert df.height == 6
+    for col in ("lot", "wafer", "chip_x_pos", "chip_y_pos", "step", "temp", "site",
+                "그룹", item):
+        assert col in df.columns
+    assert df["chip_x_pos"].null_count() == 0
+    want = loader.frame(st, [item]).filter(pl.col("key").is_in(keys))[item]
+    assert sorted(df[item].drop_nulls().to_list()) == sorted(
+        want.drop_nulls().to_list())
+    tsv = to_tsv(df).splitlines()
+    assert tsv[0].split("\t") == df.columns and len(tsv) == 7
+
+
+def test_raw_data_window_copies_all_rows(db_state, qapp):
+    from PySide6.QtWidgets import QApplication
+
+    from etreport.ui.widgets.drilldown import RawDataWindow
+    st = db_state
+    keys = st.data["key"].head(12).to_list()
+    win = RawDataWindow(st, keys, st.explore)
+    assert win.table.rowCount() == 12
+    win.copy()
+    assert QApplication.clipboard().text().count("\n") == 12
+    win.ed_items.setText(", ".join(st.aliases()[:3]))
+    win.refill()
+    assert all(a in win.frame.columns for a in st.aliases()[:3])
+    win.close()
+
+
+# ── 그룹으로 지정 ────────────────────────────────────────────
+def test_assign_group_keeps_unassigned_points_visible(state):
+    from etreport.ui.widgets.drilldown import REST_NAME, assign_group
+    state.groups = []
+    state.data = state.data.with_columns(pl.lit("").alias("gid"))
+    keys = state.data["key"].head(10).to_list()
+    g = assign_group(state, keys, "Selected")
+    assert state.groups[0] is g and g.name == "Selected"
+    assert any(x.name == REST_NAME for x in state.groups)
+    sel = state.data.filter(pl.col("key").is_in(keys))
+    assert set(sel["gid"]) == {g.gid}
+    assert (state.data["gid"] == "").sum() == 0, "그룹 없는 점이 그림에서 사라진다"
+
+
+def test_assigned_group_survives_reload(db_state, bundle):
+    from etreport.ui.widgets.drilldown import assign_group
+    st = db_state
+    keys = st.data["key"].head(5).to_list()
+    g = assign_group(st, keys, "Sel")
+    loader.load_state(st, str(bundle.db))          # [적용]으로 다시 읽기
+    assert set(st.data.filter(pl.col("key").is_in(keys))["gid"]) == {g.gid}
+    assert g.gid in {x.gid for x in st.groups}
+
+
+def test_assign_from_sub_window_goes_to_original_state(state):
+    from etreport.ui.widgets.drilldown import assign_group, sub_state
+    keys = state.data["key"].head(8).to_list()
+    sub = sub_state(state, keys)
+    g = assign_group(sub, keys[:3], "")
+    assert g.name.startswith("Selected")
+    assert set(state.data.filter(pl.col("key").is_in(keys[:3]))["gid"]) == {g.gid}
+    assert set(sub.data.filter(pl.col("key").is_in(keys[:3]))["gid"]) == {g.gid}
+
+
+def test_menu_assign_group_emits_groups_changed(state):
+    cv = _canvas(state)
+    bus = StateBus()
+    cv.bus = bus
+    got = []
+    bus.groups_changed.connect(lambda: got.append(1))
+    keys = [k for _p, k in _pixels(cv)][:4]
+    cv._assign_group(keys, name="Pick")
+    assert got and state.groups[0].name == "Pick"
+    acts = _actions(cv.build_menu(None))
+    assert "원본 데이터 보기 · 복사…" in acts and "고른 점을 그룹으로 지정…" in acts
+
+
+# ── wafer map 확장 ───────────────────────────────────────────
+def test_wafer_cells_carry_die_mean_values():
+    from etreport.render import wafermap
+    dies = pl.DataFrame({"key": ["a", "b", "c"], "lot": ["L"] * 3,
+                         "wafer": ["1"] * 3, "chip_x": [1, 1, 2],
+                         "chip_y": [1, 1, 1]})
+    vals = pl.DataFrame({"key": ["a", "b", "c"], "value": [1.0, 3.0, 5.0]})
+    c = wafermap.wafer_cells(dies, {"c"}, vals)[0]
+    assert c["vgrid"][0, 0] == 2.0 and c["vgrid"][0, 1] == 5.0
+
+
+def test_stack_map_counts_selected_ratio():
+    from etreport.render import wafermap
+    dies = pl.DataFrame({"key": ["a", "b", "c", "d"], "lot": ["L"] * 4,
+                         "wafer": ["1", "1", "2", "2"], "chip_x": [1, 2, 1, 2],
+                         "chip_y": [1, 1, 1, 1]})
+    cells = wafermap.wafer_cells(dies, {"a", "c", "d"})
+    one = wafermap.stack_cells(cells)
+    assert one["sgrid"][0, 0] == 1.0 and one["sgrid"][0, 1] == 0.5
+    assert one["count"][0, 0] == 2
+
+
+def test_wafer_map_window_modes(db_state):
+    from etreport.render import wafermap
+    from etreport.ui.widgets.drilldown import WaferMapWindow
+    st = db_state
+    keys = st.data["key"].head(30).to_list()
+    item = st.aliases()[0]
+    win = WaferMapWindow(st, keys, spec=st.explore)
+    n = len(win.cells)
+    win.ed_item.setText(item)
+    win._item_changed()
+    rule = st.rf.by_alias[item]
+    assert win.bounds() == (rule.speclow, rule.spechigh), "기준은 리포메터 SPEC으로 채운다"
+    for i, mode in enumerate(wafermap.COLOR_MODES[1:], start=1):
+        win.cmb_color.setCurrentIndex(i)
+        win.redraw()
+        assert win.color_mode() == mode
+        assert win.cells[0]["vgrid"] is not None
+        assert len(win.figure.axes) == n + 1, f"{mode}: 공통 색 막대가 하나 붙는다"
+    win.cmb_view.setCurrentIndex(1)
+    win.redraw()
+    assert len(win.figure.axes) == 2          # 합친 map 하나 + 색 막대
+    win.cmb_color.setCurrentIndex(0)
+    win.redraw()
+    assert len(win.figure.axes) == 2          # 고른 die 비율 + 색 막대
+    win.close()
+
+
+def test_passfail_uses_one_sided_or_range_criteria():
+    from etreport.render import wafermap
+    v = np.array([[1.0, 5.0, np.nan, 9.0]])
+    assert wafermap.classify_passfail(v, 2, None)[0, :2].tolist() == [1, 0]
+    got = wafermap.classify_passfail(v, 2, 8)
+    assert got[0, 0] == 1 and got[0, 1] == 0 and np.isnan(got[0, 2]) and got[0, 3] == 1
+
+
+def test_levels_basis_all_vs_wafer():
+    """wafer마다면 두 wafer가 각자 하·상을 갖고, 전체면 낮은 wafer가 통째로 '하'."""
+    from matplotlib.figure import Figure
+
+    from etreport.render import wafermap
+    dies = pl.DataFrame({"key": list("abcd"), "lot": ["L"] * 4,
+                         "wafer": ["1", "1", "2", "2"], "chip_x": [1, 2, 1, 2],
+                         "chip_y": [1, 1, 1, 1]})
+    vals = pl.DataFrame({"key": list("abcd"), "value": [1.0, 2.0, 10.0, 11.0]})
+    cells = wafermap.wafer_cells(dies, set(), vals)
+    e_all = wafermap.level_edges(np.concatenate([c["vgrid"].ravel() for c in cells]), 2)
+    assert wafermap.classify_levels(cells[0]["vgrid"], e_all).tolist() == [[0, 0]]
+    e_w = wafermap.level_edges(cells[0]["vgrid"].ravel(), 2)
+    assert wafermap.classify_levels(cells[0]["vgrid"], e_w).tolist() == [[0, 1]]
+    for basis in ("all", "wafer"):
+        fig = Figure()
+        wafermap.render(fig, cells, color="levels", levels=2, basis=basis, item="A")
+        assert len(fig.axes) == 3
+
+
+def test_stacked_passfail_is_fail_ratio():
+    from etreport.render import wafermap
+    dies = pl.DataFrame({"key": list("abcd"), "lot": ["L"] * 4,
+                         "wafer": ["1", "1", "2", "2"], "chip_x": [1, 2, 1, 2],
+                         "chip_y": [1, 1, 1, 1]})
+    vals = pl.DataFrame({"key": list("abcd"), "value": [9.0, 1.0, 9.0, 9.0]})
+    cells = wafermap.wafer_cells(dies, set(), vals)
+    for c in cells:
+        c["fgrid"] = wafermap.classify_passfail(c["vgrid"], None, 5)
+    one = wafermap.stack_cells(cells)
+    assert one["fgrid_ratio"].tolist() == [[1.0, 0.5]]
+
+
+def test_coordinate_text_on_dies():
+    from matplotlib.figure import Figure
+
+    from etreport.render import wafermap
+    dies = pl.DataFrame({"key": ["a", "b"], "lot": ["L"] * 2, "wafer": ["1"] * 2,
+                         "chip_x": [1, 3], "chip_y": [2, 2]})
+    fig = Figure()
+    wafermap.render(fig, wafermap.wafer_cells(dies, {"a"}), show_coords=True)
+    texts = {t.get_text() for t in fig.axes[0].texts}
+    assert {"1,2", "3,2"} <= texts
+
+
+# ── 점 위 툴팁 ───────────────────────────────────────────────
+def test_hover_shows_die_xy_not_site(db_state, bundle):
+    from etreport.ui.widgets.plot_canvas import PlotCanvas
+    st = db_state
+    cv = PlotCanvas(st)
+    cv.spec = st.explore
+    key = st.data["key"][0]
+    text = cv.hover_text(key, 1.0, 2.0)
+    assert "site" not in text
+    dies = loader.die_positions(st, [(st.data["lot"][0], st.data["wafer"][0])])
+    x, y = dies.filter(pl.col("key") == key).row(0, named=True)["chip_x"], \
+        dies.filter(pl.col("key") == key).row(0, named=True)["chip_y"]
+    assert f"x, y  {x}, {y}" in text
