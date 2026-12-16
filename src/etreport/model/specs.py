@@ -86,6 +86,8 @@ class PlotSpec:
     fit: bool = False
     fit_r2: bool = False             # R² 표시
     fit_eq: bool = False             # 회귀식 표시
+    # group = 범례(그룹)마다 한 줄 · all = 범례와 상관없이 보이는 점 전체로 한 줄
+    fit_scope: str = "group"
     # 이 plot에서만 뺀 점(key) — [모든 plot에서 함께 제외]를 끈 채 찍은 것.
     # 세션 안에서만 산다(템플릿에 되쓰지 않는다). 비교·repr에서 뺀다.
     local_excluded: set[str] = field(default_factory=set, compare=False,
@@ -115,12 +117,36 @@ def parse_fit(text) -> tuple[bool, bool, bool]:
     return (True, bool(toks & {"r2", "rsq", "r²"}), "eq" in toks)
 
 
+FIT_SCOPES = ("group", "all")
+#: 화면 콤보 글자 — FIT_SCOPES와 같은 순서
+FIT_SCOPE_LABELS = ("범례(그룹)마다", "전체 하나")
+
+
+def parse_fit_scope(text) -> str:
+    """템플릿 `fit` 열의 범위 — 글자 안에 `all`(또는 `전체`)이 있으면 all."""
+    if isinstance(text, (int, float, bool)) or text is None:
+        return "group"
+    toks = {w for w in str(text).strip().lower().replace(";", ",")
+            .replace(" ", ",").split(",") if w}
+    return "all" if toks & {"all", "전체"} else "group"
+
+
 def fit_text(spec: PlotSpec) -> str:
-    """`parse_fit`의 역 — 템플릿에 되쓸 값. 꺼져 있으면 빈칸."""
+    """`parse_fit`·`parse_fit_scope`의 역 — 템플릿에 되쓸 값. 꺼져 있으면 빈칸."""
     if not spec.fit:
         return ""
-    return ",".join(["line"] + (["r2"] if spec.fit_r2 else [])
+    return ",".join(["line"] + (["all"] if spec.fit_scope == "all" else [])
+                    + (["r2"] if spec.fit_r2 else [])
                     + (["eq"] if spec.fit_eq else []))
+
+
+FIT_FIELDS = ("fit", "fit_r2", "fit_eq", "fit_scope")
+
+
+def copy_fit(src: PlotSpec, dst: PlotSpec) -> None:
+    """회귀선 설정만 옮긴다 — 리포트 [회귀선 설정을 전 슬롯에]."""
+    for name in FIT_FIELDS:
+        setattr(dst, name, getattr(src, name))
 
 
 @dataclass

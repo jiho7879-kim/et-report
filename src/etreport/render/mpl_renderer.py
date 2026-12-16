@@ -16,6 +16,7 @@ import matplotlib
 
 matplotlib.use("Agg")
 import polars as pl
+from matplotlib import patheffects
 from matplotlib.figure import Figure
 from matplotlib.patches import Polygon, Rectangle
 from matplotlib.ticker import MaxNLocator
@@ -283,12 +284,14 @@ def render(spec: PlotSpec,
     front = front_order(styles)
     # 회귀선 입력 — (그룹, xy쌍)마다 **그린 점 그대로**(lot으로 나눠 그려도 그룹
     # 하나에 선 하나). 집계 모드면 집계 점으로 맞춘다.
-    fit_in: list[tuple[GroupStyle, list, list]] = []
+    fit_in: list[tuple[GroupStyle, tuple[str, str], list, list]] = []
+    fit_all = spec.fit and spec.fit_scope == "all"
     for st in styles:
         if not st.visible or st.gid not in data:
             continue
         df = data[st.gid]
-        want_fit = spec.fit and st.fit
+        # '전체 하나'면 그룹별 체크와 상관없이 보이는 점을 모두 쓴다
+        want_fit = spec.fit and (st.fit or fit_all)
         agg_xy: dict[tuple[str, str], tuple[list, list]] = {}
         # lot 구분이 켜지면 그룹 symbol이 통째로 무시된다 — 채우기도 따라간다.
         hollow = _is_hollow_symbol(st.symbol) and not lot_split
@@ -313,12 +316,14 @@ def render(spec: PlotSpec,
         if not want_fit:
             continue
         if spec.mode != "site":
-            fit_in += [(st, xs, ys) for xs, ys in agg_xy.values()]
+            fit_in += [(st, pr, xs, ys) for pr, (xs, ys) in agg_xy.items()]
         else:
-            fit_in += [(st, df[ax_x].cast(pl.Float64).to_numpy(),
+            fit_in += [(st, (ax_x, ax_y), df[ax_x].cast(pl.Float64).to_numpy(),
                         df[ax_y].cast(pl.Float64).to_numpy())
                        for ax_x, ax_y in pairs
                        if ax_x in df.columns and ax_y in df.columns]
+    if fit_in and fit_all:
+        fit_in = _pool_fit_inputs(fit_in, pairs)
     if fit_in:
         _draw_fits(ax, fit_in, spec, lgx, lgy, front,
                    fs=_font_size(figsize, compact))
@@ -469,6 +474,47 @@ def _scatter_aggregate(ax, df: pl.DataFrame, pairs, st: GroupStyle,
 FIT_GID = "etreport.fit"
 
 
+def fit_color(color: str, keep: float = 0.6) -> str:
+    """회귀선 색 — 그룹 색의 **어두운 톤**(명도 × keep).
+
+    점과 똑같은 색이면 점 무리 속에 선이 묻힌다(2026-12-16 요청). 색조는 그대로라
+    어느 그룹의 선인지는 읽히고, 흰 halo와 함께 점 위로 떠 보인다.
+    """
+    import colorsys
+
+    from matplotlib.colors import to_hex, to_rgb
+    try:
+        h, light, sat = colorsys.rgb_to_hls(*to_rgb(color))
+    except ValueError:
+        return color
+    return to_hex(colorsys.hls_to_rgb(h, light * keep, sat))
+
+
+#: '전체 하나' 회귀선의 색 — 어느 그룹 색도 아니어야 그룹 선으로 오해하지 않는다.
+FIT_ALL_COLOR = "#1d1d1f"
+
+
+def _pool_fit_inputs(fit_in, pairs):
+    """그룹별 입력을 xy쌍마다 한 덩이로 — 범례와 상관없는 회귀선 하나.
+
+    쌍이 여럿이면 쌍마다 하나씩이고 이름을 `y vs x`로 단다(무엇의 선인지).
+    """
+    import numpy as np
+    pooled: dict[tuple[str, str], tuple[list, list]] = {}
+    for _st, pr, xs, ys in fit_in:
+        acc = pooled.setdefault(pr, ([], []))
+        acc[0].append(np.asarray(xs, dtype=float))
+        acc[1].append(np.asarray(ys, dtype=float))
+    many = len(pooled) > 1
+    out = []
+    for pr in [p for p in pairs if p in pooled]:
+        xs, ys = pooled[pr]
+        name = f"{pr[1]} vs {pr[0]}" if many else "전체"
+        out.append((GroupStyle("__fit_all__", name, color=FIT_ALL_COLOR), pr,
+                    np.concatenate(xs), np.concatenate(ys)))
+    return out
+
+
 def _draw_fits(ax, fit_in, spec: PlotSpec, lgx: bool, lgy: bool,
                front: dict[str, float], fs: float) -> None:
     """그룹마다 회귀선 + (고르면) 식·R²를 축 왼쪽 위에 그룹 색으로 쌓는다.
@@ -477,24 +523,29 @@ def _draw_fits(ax, fit_in, spec: PlotSpec, lgx: bool, lgy: bool,
     그래서 로그 축에서도 선이 점 무리 위에 곧게 놓인다. 선은 데이터 x 범위에만
     긋는다(밖으로 늘리면 외삽을 그림이 말하는 셈이 된다).
     """
-    names = {st.gid for st, _x, _y in fit_in}
+    names = {st.name for st, _p, _x, _y in fit_in}
     many = len(names) > 1 or len(spec.pairs()) > 1
     lines: list[tuple[str, str]] = []
-    for st, xs, ys in fit_in:
+    for st, _pair, xs, ys in fit_in:
         f = regression.fit_line(xs, ys, logx=lgx, logy=lgy)
         if f is None:
             continue
         px, py = regression.line_points(f)
-        art = ax.plot(px, py, color=st.color, lw=1.4, linestyle="-",
-                      alpha=0.95, zorder=4.5 + front.get(st.gid, 0),
-                      label="_fit")[0]
+        art = ax.plot(px, py, color=fit_color(st.color), lw=2.0,
+                      linestyle="-", solid_capstyle="round",
+                      zorder=4.5 + front.get(st.gid, 0), label="_fit")[0]
+        # 흰 테두리(halo) — 같은 색 점 무리 위에서도 선이 떠 보인다
+        art.set_path_effects([patheffects.Stroke(linewidth=4.2,
+                                                 foreground="white",
+                                                 alpha=0.9),
+                              patheffects.Normal()])
         art.set_gid(FIT_GID)
         txt = regression.label(f, spec.fit_r2, spec.fit_eq,
                                st.name if many else "")
         if txt:
             # 위 첨자 ²는 한글 폰트마다 크기가 제각각이라(작게 찍혀 R'로 읽힌다)
             # mathtext로 바꿔 그린다. 화면 글자(Qt)는 ² 그대로 둔다.
-            lines.append((txt.replace("R²", "R$^2$"), st.color))
+            lines.append((txt.replace("R²", "R$^2$"), fit_color(st.color)))
     size = max(FONT_MIN_PT - 2, fs - 1.5)
     for i, (txt, color) in enumerate(lines):
         t = ax.annotate(txt, xy=(0.02, 0.98), xycoords="axes fraction",
