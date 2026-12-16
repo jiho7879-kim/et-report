@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import logging
 import math
+import re
 from statistics import fmean
 
 import matplotlib
@@ -18,8 +19,10 @@ matplotlib.use("Agg")
 import polars as pl
 from matplotlib import patheffects
 from matplotlib.figure import Figure
+from matplotlib.legend import Legend
 from matplotlib.patches import Polygon, Rectangle
 from matplotlib.ticker import MaxNLocator
+from matplotlib.transforms import offset_copy
 
 from etreport import fonts
 from etreport.data.reformatter import Reformatter
@@ -123,6 +126,122 @@ POINT_GID = "etreport.points"
 
 #: 면이 없는 마커 — 테두리를 지우면 아무것도 안 보인다(`+`·`x` 등).
 _EDGE_ONLY = frozenset({"+", "x", "1", "2", "3", "4", "|", "_"})
+
+
+#: 범례 항목이 이보다 많고 전부 wafer 이름이면 **번호 칩 격자**로 접는다.
+COMPACT_LEGEND_MIN = 9
+#: 칩 격자의 열 수 — 25매 lot이 5×5로 떨어진다.
+CHIP_COLUMNS = 5
+
+#: `W01` · `01` · `1` · `PA1·W01` → (lot 머리글, 번호). 자동 그룹핑 wafer별 이름 규칙
+#: (`group_dialog.auto_group`: 단일 lot은 wafer, 멀티 lot은 `lot·wafer`)을 따른다.
+_WAFER_NAME = re.compile(r"^(?:(?P<lot>.+?)\s*·\s*)?[Ww]?0*(?P<no>\d{1,3})$")
+
+
+def chip_labels(labels: list[str]) -> list[tuple[str, str]] | None:
+    """범례 글자 → [(lot 머리글, 두 자리 번호)]. 하나라도 wafer 이름이 아니면 None.
+
+    None이면 예전 legend 그대로다 — 이름을 번호로 줄일 수 없는 그룹(실험 조건
+    `A/B (12)` 등)까지 칩으로 바꾸면 무엇의 점인지 잃는다.
+    """
+    out = []
+    for lab in labels:
+        m = _WAFER_NAME.match(lab.strip())
+        if m is None:
+            return None
+        out.append(((m.group("lot") or "").strip(), f"{int(m.group('no')):02d}"))
+    return out
+
+
+def _row_major(items: list, ncol: int) -> list:
+    """matplotlib legend는 **열부터** 채운다 — 01 02 03…이 가로로 읽히게 순서를 바꾼다.
+
+    n개를 ncol열에 나누면 앞쪽 (n % ncol)열이 한 칸 더 길다. 행 우선으로 늘어놓았을
+    때의 열 길이도 똑같아서, 열마다 r·ncol + c 번째를 모으면 그대로 맞는다.
+    """
+    rows = -(-len(items) // ncol)
+    return [items[r * ncol + c] for c in range(ncol) for r in range(rows)
+            if r * ncol + c < len(items)]
+
+
+def _style_frame(leg) -> None:
+    leg.get_frame().set_edgecolor("#d2d2d7")
+    leg.get_frame().set_linewidth(0.6)
+
+
+def place_legend(ax, fs: float, markerscale: float = 1.0) -> None:
+    """plot 오른쪽 legend. 그룹이 많고 전부 wafer면 lot마다 번호 칩 격자.
+
+    wafer 25매를 한 줄에 하나씩 세우면 legend가 그림보다 길어지고, tight_layout이
+    그 높이에 맞추느라 plot이 쪼그라들었다(2026-12-16 요청). 칩 격자는 lot 머리글
+    아래 번호만 5열로 놓아 높이가 1/5이고, 색·심볼과 wafer가 1:1로 남는다.
+    """
+    handles, labels = ax.get_legend_handles_labels()
+    chips = chip_labels(labels) if len(labels) >= COMPACT_LEGEND_MIN else None
+    if chips is None:
+        leg = ax.legend(fontsize=fs - 0.5, frameon=True, framealpha=0.95,
+                        loc="upper left", bbox_to_anchor=(1.015, 1.0),
+                        borderaxespad=0, markerscale=markerscale)
+        _style_frame(leg)
+        return
+    blocks: dict[str, list[tuple]] = {}
+    for h, (lot, no) in zip(handles, chips):
+        blocks.setdefault(lot, []).append((h, no))
+    size = max(FONT_MIN_PT - 1, fs - 1.5)
+    renderer = ax.figure._get_renderer()     # 캔버스가 없는 PPT용 Figure에서도 된다
+    dpi = ax.figure.dpi
+    down = 0.0                           # 위에서부터 쌓은 높이(pt) — 축 크기와 무관
+    for lot, items in blocks.items():
+        items = _row_major(items, CHIP_COLUMNS)
+        # 축 오른쪽 위 기준으로 **포인트 단위**만큼 내려 둔다. 축 비율로 적으면
+        # 뒤이은 tight_layout이 축 높이를 바꾸는 순간 블록이 겹치거나 벌어진다.
+        anchor = offset_copy(ax.transAxes, fig=ax.figure, y=-down,
+                             units="points")
+        leg = Legend(ax, [h for h, _ in items], [no for _, no in items],
+                     ncols=min(CHIP_COLUMNS, len(items)), fontsize=size,
+                     title=lot or None, title_fontsize=size, frameon=True,
+                     framealpha=0.95, loc="upper left",
+                     bbox_to_anchor=(1.015, 1.0), bbox_transform=anchor,
+                     borderaxespad=0, markerscale=markerscale * 0.8,
+                     handlelength=0.8, handletextpad=0.25, columnspacing=0.55,
+                     labelspacing=0.3, borderpad=0.35)
+        leg.get_title().set_fontweight("bold")
+        _style_frame(leg)
+        ax.add_artist(leg)
+        # add_artist가 축 클립을 걸면 tight_layout이 이 legend를 '축 안'으로 보고
+        # 자리를 비워 두지 않는다(오른쪽 열이 잘렸다). 클립을 풀어 레이아웃에 넣는다.
+        leg.set_clip_on(False)
+        down += leg.get_window_extent(renderer).height * 72.0 / dpi + 6
+
+
+def keep_legends_inside(fig, ax, pad_px: float = 4.0) -> None:
+    """tight_layout 뒤에도 legend가 그림 오른쪽 밖으로 나가면 축 자리를 다시 잡는다.
+
+    축이 정사각형(`set_box_aspect`)이라 tight_layout이 잡은 칸과 실제 축 자리가
+    다르고, legend는 실제 축 오른쪽에 붙는다 — 칩 격자처럼 넓은 legend는 마지막
+    열이 잘렸다. 실제 자리로 재서 [왼쪽 축 이름 | 정사각형 축 | legend]가 그림 폭에
+    들어가게 축을 놓는다(축 이름이 잘리지 않게 왼쪽 몫을 먼저 뺀다).
+    """
+    from matplotlib.legend import Legend as _Legend
+    legs = [a for a in ax.get_children() if isinstance(a, _Legend)]
+    if not legs:
+        return
+    r = fig._get_renderer()
+    ax.apply_aspect()
+    box = ax.bbox
+    over = max(lg.get_window_extent(r).x1 for lg in legs) - fig.bbox.x1 + pad_px
+    if over <= 0.5:
+        return
+    tight = ax.get_tightbbox(r, bbox_extra_artists=[])
+    left_need = max(0.0, box.x0 - tight.x0)
+    leg_w = max(lg.get_window_extent(r).x1 for lg in legs) - box.x1
+    fw, fh = fig.bbox.width, fig.bbox.height
+    side = min(box.width, fw - left_need - leg_w - 2 * pad_px)
+    if side <= box.width * 0.3:
+        return                                   # 너무 좁다 — 잘리는 편이 낫다
+    x0 = pad_px + left_need
+    y0 = box.y0 + (box.height - side) / 2
+    ax.set_position([x0 / fw, y0 / fh, side / fw, side / fh])
 
 
 def front_order(styles: list[GroupStyle]) -> dict[str, float]:
@@ -431,12 +550,9 @@ def render(spec: PlotSpec,
     for sp in ax.spines.values():
         sp.set_color("#d2d2d7")
     if legend and not compact and ax.get_legend_handles_labels()[0]:
-        leg = ax.legend(fontsize=fs - 0.5, frameon=True, framealpha=0.95,
-                        loc="upper left", bbox_to_anchor=(1.015, 1.0),
-                        borderaxespad=0, markerscale=0.85)
-        leg.get_frame().set_edgecolor("#d2d2d7")
-        leg.get_frame().set_linewidth(0.6)
+        place_legend(ax, fs, markerscale=0.85)
     fig.tight_layout(pad=0.8 if compact else 0.9)
+    keep_legends_inside(fig, ax)
     return fig
 
 
@@ -706,12 +822,9 @@ def _render_trend(spec: PlotSpec,
     for sp in ax.spines.values():
         sp.set_color("#d2d2d7")
     if legend and not compact and ax.get_legend_handles_labels()[0]:
-        leg = ax.legend(fontsize=fs - 0.5, frameon=True, framealpha=0.95,
-                        loc="upper left", bbox_to_anchor=(1.015, 1.0),
-                        borderaxespad=0, markerscale=0.85)
-        leg.get_frame().set_edgecolor("#d2d2d7")
-        leg.get_frame().set_linewidth(0.6)
+        place_legend(ax, fs, markerscale=0.85)
     fig.tight_layout(pad=0.8 if compact else 0.9)
+    keep_legends_inside(fig, ax)
     return fig
 
 
@@ -876,12 +989,9 @@ def _render_box(spec: PlotSpec,
     for sp in ax.spines.values():
         sp.set_color("#d2d2d7")
     if legend and not compact and ax.get_legend_handles_labels()[0]:
-        leg = ax.legend(fontsize=fs - 0.5, frameon=True, framealpha=0.95,
-                        loc="upper left", bbox_to_anchor=(1.015, 1.0),
-                        borderaxespad=0)
-        leg.get_frame().set_edgecolor("#d2d2d7")
-        leg.get_frame().set_linewidth(0.6)
+        place_legend(ax, fs, markerscale=1.0)
     fig.tight_layout(pad=0.8 if compact else 0.9)
+    keep_legends_inside(fig, ax)
     return fig
 
 

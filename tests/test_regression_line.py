@@ -345,3 +345,4 @@ def test_report_fit_to_all_copies_settings(qapp, appdata, no_modal_dialogs):
         assert not any(s.fit for s in others)
     finally:
         w.close()
+
