@@ -557,6 +557,77 @@ def frame(state: AppState, names=()) -> pl.DataFrame:
     return with_values(state, state.data, names)
 
 
+DIE_COLUMNS = ("chip_x_pos", "chip_y_pos")
+
+
+def die_positions(state: AppState, pairs) -> pl.DataFrame:
+    """(lot, wafer) 묶음의 **모든 측정점** die 좌표 — `key, lot, wafer, chip_x, chip_y`.
+
+    키 프레임에는 die 좌표가 없다(`RESERVED`) — wafer map을 열 때만 그 wafer들을
+    DB에서 가볍게 읽는다(item 열을 건드리지 않는다). 좌표는 DB 값 그대로이고
+    좌상단이 (1, 1)인 좌표계로 그린다(`render/wafermap.py`). 프레임에 이미
+    `chip_x_pos`·`chip_y_pos`가 있으면(손으로 만든 상태) 그것을 쓴다.
+    좌표를 찾지 못하면 빈 프레임이다.
+    """
+    want = {(str(lot), str(waf)) for lot, waf in pairs}
+    empty = pl.DataFrame(schema={"key": pl.Utf8, "lot": pl.Utf8, "wafer": pl.Utf8,
+                                 "chip_x": pl.Int64, "chip_y": pl.Int64})
+    if not want:
+        return empty
+    df = state.data
+    if df is not None and all(c in df.columns for c in DIE_COLUMNS):
+        out = df.select("key", "lot", "wafer", pl.col("chip_x_pos").alias("chip_x"),
+                        pl.col("chip_y_pos").alias("chip_y"))
+        return _only_pairs(out, want)
+    path = getattr(state, "db_path", "")
+    if not path or not Path(path).exists():
+        return empty
+    lots = sorted({lot for lot, _ in want})
+    with readonly_query(path) as con:
+        prof = compat.profile(con, state.table)
+        x, y = prof.roles.get("x"), prof.roles.get("y")
+        lot, waf = prof.roles.get("lot"), prof.roles.get("wafer")
+        if not (x and y and lot and waf):
+            return empty
+        where = compat.lot_filter(prof, lots)
+        if prof.is_long:
+            roles = ("x", "y", "temp", "step", "seq", "site", "time")
+            group = [lot, waf] + [prof.roles[r] for r in roles if r in prof.roles]
+            temp_col = prof.roles.get("temp")
+            sel = ", ".join(f'{compat.temp_expr(c)} AS "{c}"' if c == temp_col
+                            else f'"{c}"' for c in group)
+            raw = con.execute(
+                f'SELECT DISTINCT {sel} FROM "{prof.table}"{where}').pl()
+        else:
+            raw = con.execute(
+                f'SELECT {compat.key_expr(prof)} AS key, "{lot}" AS lot, '
+                f'"{waf}" AS wafer, "{x}" AS chip_x, "{y}" AS chip_y '
+                f'FROM "{prof.table}"{where}').pl()
+    if prof.is_long:
+        ren = {lot: "lot", waf: "wafer"}
+        for role in compat.CTX_ROLES:
+            if (col := prof.roles.get(role)) and col in raw.columns:
+                ren[col] = role
+        raw = raw.rename(ren)
+        others = {prof.roles.get(r) for r in ("x", "y", "seq", "time")}
+        raw = raw.with_columns(_long_key(raw, others).alias("key")).select(
+            "key", "lot", "wafer", pl.col(x).alias("chip_x"),
+            pl.col(y).alias("chip_y"))
+    return _only_pairs(raw, want)
+
+
+def _only_pairs(df: pl.DataFrame, want: set) -> pl.DataFrame:
+    """고른 (lot, wafer)만 — 표기 타입(int·문자열)이 달라도 글자로 비교한다."""
+    df = df.with_columns(pl.col("key").cast(pl.Utf8), pl.col("lot").cast(pl.Utf8),
+                         pl.col("wafer").cast(pl.Utf8),
+                         pl.col("chip_x").cast(pl.Int64, strict=False),
+                         pl.col("chip_y").cast(pl.Int64, strict=False))
+    pairs = pl.DataFrame({"lot": [a for a, _ in want], "wafer": [b for _, b in want]},
+                         schema={"lot": pl.Utf8, "wafer": pl.Utf8})
+    return (df.join(pairs, on=["lot", "wafer"], how="semi")
+            .drop_nulls(["chip_x", "chip_y"]))
+
+
 def item_batches(state: AppState, items: list[str]):
     """`items`를 묶음으로 — 한 묶음(행 × item × 8바이트)이 `CHUNK_BYTES`를 넘지 않게.
 
@@ -590,6 +661,20 @@ def reattach_sources(df: pl.DataFrame, state: AppState) -> pl.DataFrame:
     return df
 
 
+def _long_key(df: pl.DataFrame, others: set) -> pl.Expr:
+    """long DB의 key — lot·wafer·조건 + die 좌표·seq·시각을 **프레임 열 순서대로** 해시.
+
+    `_normalize_pivoted`(읽기)와 `die_positions`(wafer map)가 같은 식을 써야
+    고른 점이 die 자리와 맞는다.
+    """
+    keyparts = [c for c in df.columns
+                if c in ("lot", "wafer", *compat.CTX_ROLES) or c in others]
+    if not keyparts:
+        return pl.int_range(pl.len()).cast(pl.Utf8)
+    return pl.concat_str([pl.col(c).cast(pl.Utf8).fill_null("_")
+                          for c in keyparts], separator="|").hash().cast(pl.Utf8)
+
+
 def _normalize_pivoted(df: pl.DataFrame, prof: compat.TableProfile) -> pl.DataFrame:
     """PIVOT 결과에 key/lot/wafer/gid + step/temp/site 표준 컬럼을 붙인다."""
     ren = {}
@@ -603,14 +688,7 @@ def _normalize_pivoted(df: pl.DataFrame, prof: compat.TableProfile) -> pl.DataFr
     df = df.rename(ren)
 
     others = {prof.roles.get(r) for r in ("x", "y", "seq", "time")}
-    keyparts = [c for c in df.columns
-                if c in ("lot", "wafer", *compat.CTX_ROLES) or c in others]
-    if keyparts:
-        key = pl.concat_str([pl.col(c).cast(pl.Utf8).fill_null("_")
-                             for c in keyparts], separator="|").hash()
-    else:
-        key = pl.int_range(pl.len())
-    df = df.with_columns(key.cast(pl.Utf8).alias("key"),
+    df = df.with_columns(_long_key(df, others).alias("key"),
                          pl.lit("").alias("gid"))
     # die 좌표·seq·시각은 분석에 쓰이지 않으므로 떨군다 — wide 경로와 동일하게
     drop = [c for c in others if c and c in df.columns]
