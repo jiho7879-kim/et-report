@@ -926,7 +926,7 @@ python tools/update_sandbox.py                      # 설치본+로컬 릴리스
 
 ## 사내 식별자 (공개 전 확인 — `PUSH.md`)
 
-`update/checker.py`의 `API_BASE/OWNER/REPO`(`--publish`도 이 값을 쓴다 — **토큰은 소스에 적지 않는다**: 환경변수·`%APPDATA%\ETReport\gh_token.txt`·빌드 때 `build/gh_token.txt`에서 구운 번들 파일 순, 전부 커밋 금지), `data/querybuilder.py`의 테이블 `eds.f_et_test`,
+`update/checker.py`의 `API_BASE/OWNER/REPO`(`--publish`도 이 값을 쓴다 — 토큰은 `checker.py`의 `GH_TOKEN` 상수에 **사내 PC 사본에서만** 직접 적는다 — 환경변수·별도 파일은 보지 않는다(사내 빌드는 이 저장소의 spec을 못 써서, 2026-12-16 사용자 요청). github.com 저장소에는 빈 값으로 둔다), `data/querybuilder.py`의 테이블 `eds.f_et_test`,
 `docs/`의 item alias·step ID가 사내 정보다. `.gitignore`가 `*.duckdb`,
 `*.parquet`, `*.xlsx`, `settings.json` 등을 막아 실제 계측 데이터는 커밋되지 않는다.
 

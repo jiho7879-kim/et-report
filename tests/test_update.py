@@ -259,15 +259,14 @@ def test_rejected_token_retries_anonymously(fake_gh, monkeypatch):
     assert "Authorization" in calls[0][1] and "Authorization" not in calls[1][1]
 
 
-def test_token_is_read_from_env_then_appdata_file(tmp_path, monkeypatch):
-    from etreport import paths
-    monkeypatch.setattr(paths, "appdata_dir", lambda: tmp_path)
-    monkeypatch.delenv(checker.TOKEN_ENV, raising=False)
-    (tmp_path / checker.TOKEN_FILE).write_text(" file-token \n", encoding="utf-8")
-    tok, where = checker._load_token()
-    assert tok == "file-token" and "APPDATA" in where
-    monkeypatch.setenv(checker.TOKEN_ENV, "env-token")
-    assert checker._load_token()[0] == "env-token"
+def test_token_comes_only_from_the_constant_in_checker(monkeypatch):
+    """토큰은 checker.py의 GH_TOKEN 하나 — 환경변수는 보지 않는다(사용자 요청)."""
+    import importlib
+    monkeypatch.setenv("ETREPORT_GH_TOKEN", "env-token")
+    mod = importlib.reload(checker)
+    want = mod.GH_TOKEN.strip() or None
+    assert want == mod.TOKEN
+    assert not hasattr(mod, "_load_token")
 
 
 def test_no_token_is_committed_in_source():
