@@ -15,6 +15,9 @@
 4. **그룹으로 지정** — 고른 점을 새 그룹(기본 이름 'Selected')으로 만든다
    (`state.key_groups`). 그룹이 없던 상태면 나머지 점은 '나머지' 그룹이 되어
    지금처럼 그대로 보인다. 다른 plot·표·PPT가 그룹 색으로 따라간다.
+5. **선택 vs 나머지 비교** — 숫자 열마다 고른 점과 나머지의 차이를 효과 크기
+   |d| 순으로 줄 세우고(`model/compare.py`), 줄을 고르면 두 묶음의 분포를 그린다
+   (`render/compareplot.py`). 불량 점을 고르면 원인 후보 item이 위로 온다.
 
 부분 상태는 원래 상태를 **얕게 복사**하고 바꿀 것만 갈아 끼운다: 키 프레임은
 고른 점만, 제외 집합·되돌리기 목록은 사본. 그룹 스타일·리포메터·작업 세트는
@@ -561,6 +564,162 @@ class WaferMapWindow(QDialog):
         return text
 
 
+class _NumItem(QTableWidgetItem):
+    """글자는 보기 좋게, 정렬은 숫자로(NaN은 맨 뒤)."""
+
+    def __init__(self, text: str, value: float) -> None:
+        super().__init__(text)
+        self.value = value if value == value else float("inf")
+        self.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
+
+    def __lt__(self, other) -> bool:
+        if isinstance(other, _NumItem):
+            return self.value < other.value
+        return super().__lt__(other)
+
+
+class CompareWindow(QDialog):
+    """선택 vs 나머지 — item마다 차이를 |효과 크기| 순으로, 줄을 고르면 분포 그림."""
+
+    HEADERS = ("item", "|d|", "d", "p", "선택 평균", "나머지 평균", "차이",
+               "n 선택", "n 나머지")
+
+    def __init__(self, state: AppState, keys, parent=None,
+                 spec: PlotSpec | None = None) -> None:
+        super().__init__(parent)
+        from PySide6.QtWidgets import QLineEdit, QSplitter
+
+        from etreport.model import compare
+        from etreport.model.correlation import plot_frame
+        self.setWindowFlag(Qt.Window, True)
+        self.setAttribute(Qt.WA_DeleteOnClose, True)
+        self.setWindowTitle("drill-down — 선택 vs 나머지 비교")
+        self.state, self.keys = state, list(dict.fromkeys(keys))
+        self.base = plot_frame(state)
+        self.result = compare.compare(state, self.keys, base=self.base)
+        self.shown: list[compare.CompareRow] = []
+
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(10, 8, 10, 10)
+        r = self.result
+        head = QLabel(f"고른 점 {r.n_sel:,}개 vs 나머지 {r.n_rest:,}개 — "
+                      f"숫자 열 {r.columns:,}개 중 {len(r.rows):,}개 비교 · "
+                      "효과 크기 |d|가 큰 순서(로그 item은 log 공간)")
+        head.setObjectName("hint")
+        head.setWordWrap(True)
+        lay.addWidget(head)
+        bar = QHBoxLayout()
+        bar.setContentsMargins(0, 0, 0, 0)
+        bar.addWidget(QLabel("item 찾기"))
+        self.ed_search = QLineEdit()
+        self.ed_search.setPlaceholderText("* · ? 와일드카드 — 예: VTH*")
+        self.ed_search.textChanged.connect(self.refill)
+        bar.addWidget(self.ed_search, 1)
+        self.btn_copy = QPushButton("결과 복사")
+        self.btn_copy.setToolTip("보이는 줄을 화면 순서대로 탭 구분으로 — 엑셀에 붙여 넣기")
+        self.btn_copy.clicked.connect(self.copy)
+        bar.addWidget(self.btn_copy)
+        lay.addLayout(bar)
+
+        split = QSplitter(Qt.Horizontal)
+        self.table = QTableWidget()
+        self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self.table.setSelectionMode(QAbstractItemView.SingleSelection)
+        self.table.setColumnCount(len(self.HEADERS))
+        self.table.setHorizontalHeaderLabels(self.HEADERS)
+        self.table.horizontalHeaderItem(1).setToolTip(
+            "효과 크기 — 두 묶음 평균 차이 ÷ 합동 표준편차(Cohen's d). "
+            "0.8 이상이면 큰 차이로 본다")
+        self.table.horizontalHeaderItem(3).setToolTip("Welch t 검정 양측 p")
+        self.table.verticalHeader().setVisible(False)
+        self.table.itemSelectionChanged.connect(self._row_changed)
+        split.addWidget(self.table)
+        self.figure = Figure(figsize=(4.6, 4.2), dpi=100)
+        self.canvas = FigureCanvasQTAgg(self.figure)
+        split.addWidget(self.canvas)
+        split.setSizes([620, 500])
+        lay.addWidget(split, 1)
+        self.lbl = QLabel(" · ".join(r.notes))
+        self.lbl.setObjectName("hint")
+        self.lbl.setWordWrap(True)
+        lay.addWidget(self.lbl)
+        self.refill()
+        start = next((i for i, row in enumerate(self.shown)
+                      if row.item in item_names(spec)), 0)
+        if self.shown:
+            self.table.selectRow(start)
+        self.resize(1150, 640)
+
+    def refill(self) -> None:
+        from etreport.model.correlation import fmt_p, wildcard_match
+        from etreport.model.specs import fmt_value
+        text = self.ed_search.text()
+        self.shown = [r for r in self.result.rows if wildcard_match(text, r.item)]
+        self.table.setSortingEnabled(False)
+        self.table.clearContents()
+        self.table.setRowCount(len(self.shown))
+        for i, r in enumerate(self.shown):
+            name = QTableWidgetItem(r.item + ("  (log)" if r.log else ""))
+            name.setData(Qt.UserRole, r.item)
+            cells = [name,
+                     _NumItem(f"{abs(r.d):.2f}", abs(r.d)),
+                     _NumItem(f"{r.d:+.2f}", r.d),
+                     _NumItem(fmt_p(r.p), r.p),
+                     _NumItem(fmt_value(r.mean_sel), r.mean_sel),
+                     _NumItem(fmt_value(r.mean_rest), r.mean_rest),
+                     _NumItem(r.diff_text, (r.mean_sel / r.mean_rest
+                                            if r.log and r.mean_rest
+                                            else r.mean_sel - r.mean_rest)),
+                     _NumItem(f"{r.n_sel:,}", r.n_sel),
+                     _NumItem(f"{r.n_rest:,}", r.n_rest)]
+            for c, cell in enumerate(cells):
+                self.table.setItem(i, c, cell)
+        self.table.setSortingEnabled(True)
+        self.table.resizeColumnsToContents()
+
+    def visible_rows(self):
+        """화면 순서(정렬·검색 반영)의 결과 줄."""
+        by = {r.item: r for r in self.shown}
+        out = []
+        for i in range(self.table.rowCount()):
+            cell = self.table.item(i, 0)
+            if cell is not None and cell.data(Qt.UserRole) in by:
+                out.append(by[cell.data(Qt.UserRole)])
+        return out
+
+    def current_item(self) -> str:
+        rows = self.table.selectionModel().selectedRows()
+        if not rows:
+            return ""
+        cell = self.table.item(rows[0].row(), 0)
+        return cell.data(Qt.UserRole) if cell is not None else ""
+
+    def _row_changed(self) -> None:
+        item = self.current_item()
+        if item:
+            self.draw(item)
+
+    def draw(self, item: str) -> None:
+        from etreport.model import compare
+        from etreport.model.correlation import fmt_p
+        from etreport.render import compareplot
+        row = next((r for r in self.result.rows if r.item == item), None)
+        if row is None:
+            return
+        sel, rest = compare.values_of(self.state, self.keys, item, self.base)
+        title = f"{item} — d = {row.d:+.2f}, p = {fmt_p(row.p)}"
+        compareplot.render(self.figure, sel, rest, item, log=row.log, title=title)
+        self.canvas.draw_idle()
+
+    def copy(self) -> None:
+        from etreport.model import compare
+        from etreport.ui.widgets.toast import toast
+        rows = self.visible_rows()
+        QApplication.clipboard().setText(compare.to_tsv(self.result, rows))
+        toast(self, f"{len(rows):,}줄을 복사했습니다 — 엑셀에 붙여 넣으세요")
+
+
 def open_plot_window(state: AppState, keys, spec, parent=None,
                      bus: StateBus | None = None) -> DrillPlotWindow:
     win = DrillPlotWindow(state, keys, spec, parent, bus=bus)
@@ -581,5 +740,16 @@ def open_wafer_map(state: AppState, keys, parent=None,
 
 def open_raw_data(state: AppState, keys, spec, parent=None) -> RawDataWindow:
     win = RawDataWindow(state, keys, spec, parent)
+    win.show()
+    return win
+
+
+def open_compare(state: AppState, keys, parent=None,
+                 spec: PlotSpec | None = None) -> CompareWindow:
+    QApplication.setOverrideCursor(Qt.WaitCursor)
+    try:
+        win = CompareWindow(state, keys, parent, spec=spec)
+    finally:
+        QApplication.restoreOverrideCursor()
     win.show()
     return win

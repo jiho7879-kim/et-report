@@ -121,6 +121,7 @@ myenv/bin/ruff check --fix .                        # 안전한 것만 자동 �
 | `test_correlation.py` | **회귀 스크리닝** — 행렬곱 통계 = 쌍마다 맞춘 값 · 표 R² = 그림 R²(로그 공간·집계·숨긴 그룹) · 수식 재료 쌍 빼기 · 탭 흐름 |
 | `test_legend_chips.py` | **wafer legend 칩 격자** — 9개 이상·전부 wafer 이름이면 lot별 5열 번호 · 행 우선 순서 · 블록 겹침·잘림 없음 · 그 밖엔 예전 legend |
 | `test_drilldown.py` | **점 고르기 · drill-down** — 제외가 꺼지면 클릭·드래그가 고른다(제외 안 함)·고리는 축 범위를 안 바꾼다·오른쪽 클릭 메뉴·서브 창은 고른 점만·wafer map key=die·좌상단 (1,1)·pass/fail·단계(전체/wafer마다)·stack·원본 표 복사·그룹 지정([적용] 뒤에도 유지, 나머지 점 보존)·툴팁 x,y |
+| `test_compare.py` | **선택 vs 나머지** — d·Welch p = 교과서 정의 · 옮긴 item이 맨 위 · 로그 item은 기하평균·배수 · 안 찍히는 점은 어느 쪽에도 없음 · 창 정렬·검색·복사·그림 |
 | `test_extract_skip_empty.py` | 빈 청크 건너뛰기 · 날짜 프로브(GEN) · 청크 폭(개발자 모드) |
 | `test_bigset.py` (slow) | 실측 규모 성능·정확성 회귀 (`-s`로 단계별 시간 출력) |
 
@@ -490,6 +491,13 @@ Shift·Ctrl은 더하기, 빈 자리 클릭은 해제. 선택은 캔버스마다
   없으면 그룹 하나를 만드는 순간 나머지 점이 화면에서 사라진다. 서브 창에서 지정해도
   원래 상태(`drill_parent`)에 남는다. 캔버스는 탭이 꽂은 `bus`로 `groups_changed`를 알린다.
 - 점 툴팁은 site 대신 **die 좌표(x, y)**를 적는다(`_die_xy`, wafer 단위 캐시).
+- **선택 vs 나머지 비교** — `model/compare.py`(Qt 모름)가 그림에 찍힌 점
+  (`correlation.plot_frame`)을 고른 점/나머지로 나눠 읽을 수 있는 숫자 열 전부의
+  효과 크기 d(Cohen, 합동 표준편차)·Welch p를 열 묶음(`correlation._blocks`)마다
+  구하고 **|d| 내림차순**으로 줄 세운다(p는 측정점이 많으면 전부 0이라 순위를 못
+  가른다). 로그 패턴 item은 log10 공간(평균은 기하평균, 차이는 배수). 측정점
+  단위(집계 없음). 두 묶음 모두 산포 0인데 평균이 다르면 d = ±inf(맨 위). 줄을
+  고르면 `render/compareplot.py`가 상자 + 흩뿌린 점을 그린다.
 
 ### 측정 조건 필터 (step · site · temp)
 

@@ -436,6 +436,12 @@ class PlotCanvas(FigureCanvasQTAgg):
         act.triggered.connect(
             lambda: drilldown.open_wafer_map(self.state, keys, self.window(),
                                              spec=self.spec))
+        act = menu.addAction("선택 vs 나머지 비교…")
+        act.setEnabled(len(keys) > 1)
+        act.setToolTip("숫자 열마다 고른 점과 나머지의 차이를 순위로 — 원인 후보 찾기")
+        act.triggered.connect(
+            lambda: drilldown.open_compare(self.state, keys, self.window(),
+                                           spec=self.spec))
         act = menu.addAction("원본 데이터 보기 · 복사…")
         act.setEnabled(bool(keys))
         act.triggered.connect(
