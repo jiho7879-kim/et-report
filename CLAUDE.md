@@ -122,6 +122,7 @@ myenv/bin/ruff check --fix .                        # 안전한 것만 자동 �
 | `test_legend_chips.py` | **wafer legend 칩 격자** — 9개 이상·전부 wafer 이름이면 lot별 5열 번호 · 행 우선 순서 · 블록 겹침·잘림 없음 · 그 밖엔 예전 legend |
 | `test_drilldown.py` | **점 고르기 · drill-down** — 제외가 꺼지면 클릭·드래그가 고른다(제외 안 함)·고리는 축 범위를 안 바꾼다·오른쪽 클릭 메뉴·서브 창은 고른 점만·wafer map key=die·좌상단 (1,1)·pass/fail·단계(전체/wafer마다)·stack·원본 표 복사·그룹 지정([적용] 뒤에도 유지, 나머지 점 보존)·툴팁 x,y |
 | `test_compare.py` | **선택 vs 나머지** — d·Welch p = 교과서 정의 · 옮긴 item이 맨 위 · 로그 item은 기하평균·배수 · 안 찍히는 점은 어느 쪽에도 없음 · 창 정렬·검색·복사·그림 |
+| `test_group_template_fixes.py` | factor를 바꾸면 그룹 이름도 새 조건 · 손배정은 배정 때 조건을 따른다 · 템플릿 저장이 화면에 없던 행을 지우지 않는다 · 그룹 번호 재사용 금지 |
 | `test_extract_skip_empty.py` | 빈 청크 건너뛰기 · 날짜 프로브(GEN) · 청크 폭(개발자 모드) |
 | `test_bigset.py` (slow) | 실측 규모 성능·정확성 회귀 (`-s`로 단계별 시간 출력) |
 
@@ -567,7 +568,8 @@ Shift·Ctrl은 더하기, 빈 자리 클릭은 해제. 선택은 캔버스마다
 `undo_stack`의 한 칸(`(뺀 곳, keys)`)이고 사이드카도 한 번만 쓴다. 리포트의
 [모든 plot에서 함께 제외]를 끄면 `PlotSpec.local_excluded`(세션 한정, 템플릿에
 안 씀)에 들어가 그 plot의 화면·PPT에서만 빠진다. 실험 조건 그룹을 다시 세울 때는
-`loader.merge_split_styles` 하나로 — 같은 gid면 사용자가 고친 색·심볼·크기·보이기를
+`loader.merge_split_styles` 하나로 — 같은 **조건**(`GroupStyle.origin`, gid는 조합 순서라
+factor를 바꾸면 다른 조건을 가리킨다)이면 사용자가 고친 이름·색·심볼·크기·보이기를
 살린다([적용]이 그걸 기본값으로 되돌리던 것이 "색이 될 때도 있고 안 될 때도"의 원인).
 
 ## 데이터 계층의 제약

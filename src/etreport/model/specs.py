@@ -55,6 +55,12 @@ class GroupStyle:
     # 기본은 켬 — plot에서 회귀선을 켜면 보이는 그룹마다 선이 하나씩 생기고,
     # 필요 없는 그룹만 끈다.
     fit: bool = True
+    # 실험 조건이 만든 그룹이면 **어느 조건인지** — ((factor, 코드), …). gid(`x0`…)는
+    # 조합 순서일 뿐이라 factor를 바꾸면 같은 gid가 다른 조건을 가리킨다.
+    # 손으로 만든 그룹은 None.
+    origin: tuple | None = None
+    # 자동으로 붙인 이름 — `name`과 다르면 사용자가 고친 이름이다.
+    auto_name: str = ""
 
 
 @dataclass

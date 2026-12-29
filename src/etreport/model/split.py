@@ -208,8 +208,10 @@ class SplitMatrix:
             # (라벨을 되쪼개지 않는다: 코드에 구분자가 들어가면 어긋난다)
             is_ref = all(c == self.code_of(f) for f, c in zip(factors, codes))
             label = self.label_of(codes)
+            name = f"{label} ({len(members)})"
             styles.append(GroupStyle(
-                gid=f"x{i}", name=f"{label} ({len(members)})",
+                gid=f"x{i}", name=name, auto_name=name,
+                origin=tuple(zip(factors, codes, strict=True)),
                 color=REF_COLOR if is_ref else next(pal),
                 symbol="d" if is_ref else next(sym),
                 ref=is_ref,

@@ -12,6 +12,7 @@ import logging
 import os
 from collections.abc import Iterator
 from contextlib import contextmanager
+from dataclasses import replace
 from pathlib import Path
 
 import duckdb
@@ -738,22 +739,56 @@ def merge_split_styles(state: AppState) -> list:
 
     예전에는 [적용]마다 `styles_for()`로 통째로 갈아 끼워서, 바꿔 둔 색·심볼·
     크기·보이기가 기본값으로 돌아가고 손으로 만든 그룹은 목록에서 사라졌다
-    (점은 남아 있는데 그릴 스타일이 없어 화면에서 빠졌다). 같은 gid면 예전
-    값을 쓰고, split이 만들지 않은 그룹은 `manual_groups`가 쓰는 동안 남긴다.
+    (점은 남아 있는데 그릴 스타일이 없어 화면에서 빠졌다). split이 만들지 않은
+    그룹은 `manual_groups`가 쓰는 동안 남긴다.
+
+    **같은 그룹인지는 gid가 아니라 조건(`GroupStyle.origin`)으로 가른다.** gid
+    `x0`은 조합 순서라, gid로 짝지으면 factor를 M1에서 M5로 바꿨을 때 M1의 이름이
+    M5 그룹에 남아 화면과 PPT에 틀린 조건 이름이 찍혔다. 이름은 사용자가 고친
+    것만 물려받는다(자동 이름의 wafer 수는 새로 센다).
+
+    손으로 배정한 wafer·고른 점은 **배정할 때의 조건**을 따라간다. 그 조건이 이번
+    factor에 없으면 그룹을 새 gid로 옮겨 남긴다 — 그대로 두면 `x0`이 가리키는
+    조건이 바뀌어, 옮겨 둔 wafer가 엉뚱한 조건에 들어간다.
+
     **목록 순서도 살린다** — 순서가 곧 그리는 앞뒤다(맨 위가 맨 앞). 새로 생긴
     그룹은 뒤에 붙는다. [적용]과 factor 편집(`_apply_split`)이 이 함수 하나를 탄다.
     """
-    pos = {g.gid: i for i, g in enumerate(state.groups)}
-    keep = {g.gid: g for g in state.groups}
     fresh = state.split.styles_for(state.factors)
-    for g in fresh:
-        old = keep.pop(g.gid, None)
-        if old is not None:
-            g.name, g.color, g.symbol, g.size, g.visible, g.fit = (
-                old.name, old.color, old.symbol, old.size, old.visible, old.fit)
+    by_origin = {g.origin: g for g in fresh}
+    new_gids = {g.gid for g in fresh}
     used = set(state.manual_groups.values()) | set(state.key_groups.values())
-    out = fresh + [g for g in keep.values() if g.gid in used]
-    return sorted(out, key=lambda g: pos.get(g.gid, len(pos)))   # 안정 정렬
+    taken = new_gids | used | {g.gid for g in state.groups}
+    pos: dict[str, int] = {}
+    moved: dict[str, str] = {}                # 예전 gid → 새 gid
+    kept: list = []
+    for i, old in enumerate(state.groups):
+        g = by_origin.pop(old.origin, None) if old.origin is not None else None
+        if g is not None:                     # 같은 조건 — 스타일을 물려준다
+            if old.name != old.auto_name:
+                g.name = old.name
+            g.color, g.symbol, g.size, g.visible, g.fit = (
+                old.color, old.symbol, old.size, old.visible, old.fit)
+            pos[g.gid] = i
+            moved[old.gid] = g.gid
+        elif old.gid in used:
+            gid = old.gid
+            if gid in new_gids:               # 번호를 새 조건이 가져갔다
+                n = 0
+                while f"s{n}" in taken:
+                    n += 1
+                gid = f"s{n}"
+                taken.add(gid)
+            # 기준은 이번 factor의 REF 하나 — 예전 조건의 REF까지 남으면 둘이 된다
+            ref = old.ref and not (old.origin is not None
+                                   and any(f.ref for f in fresh))
+            kept.append(replace(old, gid=gid, ref=ref))
+            pos[gid] = i
+            moved[old.gid] = gid
+    for groups in (state.manual_groups, state.key_groups):
+        for k, gid in groups.items():
+            groups[k] = moved.get(gid, gid)
+    return sorted(fresh + kept, key=lambda g: pos.get(g.gid, len(state.groups)))
 
 
 def sync_exclusion(state: AppState, key: str | list[str], exclude: bool,

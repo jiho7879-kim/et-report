@@ -243,21 +243,41 @@ def _validate(t: Templates, rf: Reformatter) -> None:
                 t.skip_table.add(i)
 
 
+def loaded_plot_rows(t: Templates, report: str) -> set[int]:
+    """화면 슬롯으로 올라오는 plot 행의 `_row` 번호.
+
+    검증에서 건너뛴 행과 page를 읽을 수 없는 행은 빠진다. 읽기(`build_report`)와
+    되쓰기(`template_writer`)가 **같은 판정**을 써야, 화면에 없던 행을 [템플릿에
+    저장]이 '사용자가 지운 plot'으로 알고 원본에서 지우는 일이 없다.
+    """
+    if t.plot_rows is None:
+        return set()
+    page = pl.col("page").cast(pl.Float64, strict=False)
+    rows = t.plot_rows.filter((pl.col("Report") == report)
+                              & page.is_finite() & (page == page.floor()))
+    return set(rows["_row"].to_list()) - t.skip_plot
+
+
 def build_report(t: Templates, report: str) -> ReportSpec:
     """Report 이름 하나에 대한 PageSpec/TableRowSpec 조립."""
     spec = ReportSpec(report=report)
 
     if t.plot_rows is not None:
         rows = t.plot_rows.filter(pl.col("Report") == report)
+        loaded = loaded_plot_rows(t, report)
         for page_no in sorted({_int(p) for p in rows["page"].drop_nulls()}):
             prow = rows.filter(pl.col("page").cast(pl.Float64,
                                                    strict=False) == page_no)
             # 사용자가 주로 보는 title1은 plot 제목, title2는 page 제목이다.
             # 이전 구현은 둘을 반대로 읽어 템플릿과 화면의 역할이 바뀌었다.
-            title2 = next((str(v) for v in prow["title2"] if v), f"Page {page_no}")
+            # 건너뛴 행의 제목은 다른 행에 없을 때만 쓴다 — 저장하면 그 행이 앞에
+            # 남으므로, 순서대로 읽으면 화면에서 고친 페이지 제목이 되돌아간다.
+            titles = sorted(zip(prow["_row"], prow["title2"], strict=True),
+                            key=lambda rv: rv[0] not in loaded)
+            title2 = next((str(v) for _, v in titles if v), f"Page {page_no}")
             page = PageSpec(number=page_no, title=title2)
             for r in prow.iter_rows(named=True):
-                if int(r["_row"]) in t.skip_plot:
+                if int(r["_row"]) not in loaded:
                     continue
                 idx = max(0, min(5, _int(r["order"], 1) - 1))
                 typ = _row_type(r)

@@ -358,7 +358,9 @@ class GroupDialog(QDialog):
 
     def _free_gid(self, prefix: str) -> str:
         """쓰이지 않은 gid — 남겨 둔 그룹과 번호가 겹치면 배정이 뒤섞인다."""
-        taken = {g.gid for g in self.state.groups}
+        st = self.state
+        taken = {g.gid for g in st.groups} | set(st.manual_groups.values()) \
+            | set(st.key_groups.values())
         i = 0
         while f"{prefix}{i}" in taken:
             i += 1
@@ -588,7 +590,7 @@ class GroupDialog(QDialog):
         n = len(st.groups)
         is_ref = n == 0                       # 첫 그룹은 REF로
         st.groups.append(GroupStyle(
-            gid=f"g{n}", name=name.strip(),
+            gid=self._free_gid("g"), name=name.strip(),
             color=REF_COLOR if is_ref else PALETTE_OKABE[n % len(PALETTE_OKABE)],
             symbol="d" if is_ref else SYMBOLS[n % len(SYMBOLS)],
             ref=is_ref))
